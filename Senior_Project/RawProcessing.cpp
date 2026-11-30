@@ -6,7 +6,7 @@
 #include <cmath>
 
 using namespace std;
-
+// Convert a string to a double, returning 0.0 for invalid input.
 double safe_stod(string val) {
     double number = 0.0;
     stringstream x(val);
@@ -41,7 +41,7 @@ double SafeThreshold(const string testFile) {
     }
     return maxAccel;
 }
-
+// Evaluate the driving data against a threshold for aggressive events.
 void evaluateDrivingData(const string rawFile, double threshold) {
     ifstream file(rawFile);
     string line, val;
@@ -69,7 +69,7 @@ void evaluateDrivingData(const string rawFile, double threshold) {
     cout << "Aggressive events detected: " << aggressive << "\n";
 }
 
-
+// Inspect the acceleration axes to determine the range of values.
 void inspectAccelerationAxes(const string& rawFile) {
     ifstream file(rawFile);
 
@@ -476,9 +476,367 @@ void analyzeAccelBrakeSequences(const string& fileName) {
     cout << "Repeated alternating sequences: "
         << repeatedSequences << "\n";
 }
+struct GpsSpeedReading {
+    double time;
+    double speedKmh;
+};
+
+// Converts text to a finite number. Values such as "NaN" are rejected.
+bool parseGpsNumber(const string& text, double& result) {
+    try {
+        size_t charactersRead = 0;
+        result = stod(text, &charactersRead);
+        return isfinite(result) &&
+            text.find_first_not_of(" \t\r\n", charactersRead) == string::npos;
+    }
+    catch (...) {
+        return false;
+    }
+}
+
+vector<GpsSpeedReading> loadGpsSpeed(const string& fileName, int& skipped) {
+    vector<GpsSpeedReading> readings;
+    skipped = 0;
+
+    ifstream file(fileName);
+    if (!file.is_open()) {
+        cout << "Cannot open GPS file: " << fileName << "\n";
+        return readings;
+    }
+string line;
+getline(file, line);
+
+while (getline(file, line)) {
+    stringstream ss(line);
+    string field;
+    vector<string> columns;
+
+    while (getline(ss, field, ',')) {
+        columns.push_back(field);
+    }
 
 
-    int main() {
+    if (columns.size() < 5) {
+        ++skipped;
+        continue;
+    }
+
+    double time = 0.0;
+    double speedMs = 0.0;
+
+    if (!parseGpsNumber(columns[0], time) ||
+        !parseGpsNumber(columns[4], speedMs) ||
+        time < 0.0 || speedMs < 0.0 ||
+        (!readings.empty() && time <= readings.back().time)) {
+        ++skipped;
+        continue;
+    }
+
+    readings.push_back({ time, speedMs * 3.6 }); // m/s -> km/h
+}
+
+return readings;
+}
+
+void analyzeGpsContext(const string& fileName) {
+    int skipped = 0;
+    vector<GpsSpeedReading> gps = loadGpsSpeed(fileName, skipped);
+
+    cout << "\n--- GPS Speed Context: " << fileName << " ---\n";
+    cout << "Valid GPS speeds: " << gps.size() << "\n";
+    cout << "Skipped rows: " << skipped << "\n";
+
+    if (gps.size() < 2) {
+        cout << "Not enough valid GPS data.\n";
+        return;
+    }
+
+    double measuredTime = 0.0;
+    double distanceKmhSeconds = 0.0;
+    double below15 = 0.0;
+    double above60 = 0.0;
+    double maximumSpeed = 0.0;
+    int nearStopEpisodes = (gps[0].speedKmh < 5.0) ? 1 : 0;
+
+    for (size_t i = 0; i < gps.size(); ++i) {
+        if (gps[i].speedKmh > maximumSpeed)
+            maximumSpeed = gps[i].speedKmh;
+
+        if (i == 0) continue;
+
+        double dt = gps[i].time - gps[i - 1].time;
+        if (dt <= 0.0 || dt > 5.0) continue; // Ignore long GPS gaps.
+
+        double speed = (gps[i - 1].speedKmh + gps[i].speedKmh) / 2.0;
+        measuredTime += dt;
+        distanceKmhSeconds += speed * dt;
+
+        if (speed < 15.0) below15 += dt;
+        if (speed > 60.0) above60 += dt;
+
+        if (gps[i - 1].speedKmh >= 5.0 && gps[i].speedKmh < 5.0)
+            ++nearStopEpisodes;
+    }
+
+    if (measuredTime == 0.0) {
+        cout << "No usable consecutive GPS intervals.\n";
+        return;
+    }
+
+    double averageSpeed = distanceKmhSeconds / measuredTime;
+    double percentLow = 100.0 * below15 / measuredTime;
+    double percentHigh = 100.0 * above60 / measuredTime;
+
+    cout << "GPS-covered time: " << measuredTime << " s\n";
+    cout << "Time-weighted average speed: " << averageSpeed << " km/h\n";
+    cout << "Maximum reported speed: " << maximumSpeed << " km/h\n";
+    cout << "Time below 15 km/h: " << percentLow << "%\n";
+    cout << "Time above 60 km/h: " << percentHigh << "%\n";
+    cout << "Near-stop episodes (<5 km/h): " << nearStopEpisodes << "\n";
+
+    // Preliminary trip-level context, not a driver-safety verdict.
+    if (percentLow >= 60.0 && nearStopEpisodes >= 2) {
+        cout << "Speed context: predominantly stop-and-go\n";
+    }
+    else if (percentHigh >= 60.0) {
+        cout << "Speed context: predominantly higher-speed driving\n";
+    }
+    else {
+        cout << "Speed context: mixed or inconclusive\n";
+    }
+}
+
+// ADDITION TO RawProcessing.cpp
+// Paste below analyzeGpsContext() and above main().
+// Uses GpsSpeedReading and loadGpsSpeed() from gps_context_addition.cpp.
+// Requires the standard headers already in the project:
+// <iostream>, <string>, <vector>, <cmath>
+// No new classes or external libraries.
+
+struct SpeedDipEvent {
+    double peakTime;
+    double troughTime;
+    double recoveryTime;
+    double speedDropKmh;
+    double speedRecoveryKmh;
+};
+
+// A 3-sample median suppresses isolated GPS speed spikes.
+// Do not smooth across a GPS data gap greater than 3 seconds.
+vector<double> smoothGpsSpeed(const vector<GpsSpeedReading>& gps) {
+    vector<double> smooth;
+    smooth.reserve(gps.size());
+
+    for (size_t i = 0; i < gps.size(); ++i) {
+        double current = gps[i].speedKmh;
+        bool hasNeighbors = i > 0 && i + 1 < gps.size() &&
+            gps[i].time - gps[i - 1].time <= 3.0 &&
+            gps[i + 1].time - gps[i].time <= 3.0;
+
+        if (!hasNeighbors) {
+            smooth.push_back(current);
+            continue;
+        }
+
+        double previous = gps[i - 1].speedKmh;
+        double next = gps[i + 1].speedKmh;
+        // Median of three, without any additional headers.
+        double minimum = std::fmin(previous, std::fmin(current, next));
+        double maximum = std::fmax(previous, std::fmax(current, next));
+        smooth.push_back(previous + current + next - minimum - maximum);
+    }
+    return smooth;
+}
+
+// Detect peak -> trough -> recovery in the GPS speed signal.
+// This detects speed oscillations, NOT following distance or tailgating.
+vector<SpeedDipEvent> detectHighSpeedDips(
+    const vector<GpsSpeedReading>& gps,
+    double minimumSpeedKmh = 50.0,
+    double minimumChangeKmh = 6.0,
+    double maximumPhaseSeconds = 20.0)
+{
+    vector<SpeedDipEvent> dips;
+    if (gps.size() < 3) return dips;
+
+    vector<double> speed = smoothGpsSpeed(gps);
+    size_t peakIndex = 0;
+    size_t troughIndex = 0;
+    bool tracking = false;
+    bool waitingForRecovery = false;
+
+    for (size_t i = 0; i < gps.size(); ++i) {
+        bool gpsGap = i > 0 && gps[i].time - gps[i - 1].time > 3.0;
+
+        // Discard incomplete cycles across missing GPS data or low speed.
+        if (gpsGap || speed[i] < minimumSpeedKmh) {
+            tracking = false;
+            waitingForRecovery = false;
+        }
+
+        if (speed[i] < minimumSpeedKmh) continue;
+
+        if (!tracking) {
+            peakIndex = i;
+            tracking = true;
+            continue;
+        }
+
+        if (!waitingForRecovery) {
+            if (speed[i] >= speed[peakIndex]) {
+                peakIndex = i;
+            }
+            else if (speed[peakIndex] - speed[i] >= minimumChangeKmh) {
+                double dropDuration = gps[i].time - gps[peakIndex].time;
+                if (dropDuration <= maximumPhaseSeconds) {
+                    troughIndex = i;
+                    waitingForRecovery = true;
+                }
+                else {
+                    peakIndex = i;
+                }
+            }
+        }
+        else {
+            if (speed[i] < speed[troughIndex]) {
+                troughIndex = i;
+            }
+
+            double dropDuration = gps[troughIndex].time - gps[peakIndex].time;
+            double recoveryDuration = gps[i].time - gps[troughIndex].time;
+
+            if (dropDuration > maximumPhaseSeconds ||
+                recoveryDuration > maximumPhaseSeconds) {
+                // The change was too gradual for this detector.
+                peakIndex = i;
+                waitingForRecovery = false;
+            }
+            else if (speed[i] - speed[troughIndex] >= minimumChangeKmh) {
+                dips.push_back({
+                    gps[peakIndex].time,
+                    gps[troughIndex].time,
+                    gps[i].time,
+                    speed[peakIndex] - speed[troughIndex],
+                    speed[i] - speed[troughIndex]
+                });
+                peakIndex = i;
+                waitingForRecovery = false;
+            }
+        }
+    }
+
+    return dips;
+}
+
+// A cluster begins when at least two completed dips occur within 60 seconds.
+// Overlapping windows are counted as one cluster.
+int countHighSpeedOscillationClusters(
+    const vector<SpeedDipEvent>& dips,
+    double windowSeconds = 60.0,
+    int minimumDips = 2)
+{
+    if (minimumDips < 2) return 0;
+
+    size_t windowStart = 0;
+    int clusters = 0;
+    bool inCluster = false;
+
+    for (size_t i = 0; i < dips.size(); ++i) {
+        while (windowStart < i &&
+            dips[i].recoveryTime - dips[windowStart].recoveryTime > windowSeconds) {
+            ++windowStart;
+        }
+
+        bool repeated = (i - windowStart + 1) >= static_cast<size_t>(minimumDips);
+        if (repeated && !inCluster) ++clusters;
+        inCluster = repeated;
+    }
+
+    return clusters;
+}
+
+void analyzeHighSpeedOscillations(const string& locationFile) {
+    int skipped = 0;
+    vector<GpsSpeedReading> gps = loadGpsSpeed(locationFile, skipped);
+    vector<SpeedDipEvent> dips = detectHighSpeedDips(gps);
+
+    cout << "\n--- High-Speed Oscillation Analysis: " << locationFile << " ---\n";
+    cout << "Valid GPS readings: " << gps.size() << "\n";
+    int clusters = countHighSpeedOscillationClusters(dips);
+    cout << "High-speed drops followed by recovery: " << dips.size() << "\n";
+    cout << "Repeated oscillation clusters (2+ dips in 60 s): "
+         << clusters << "\n";
+
+    for (size_t i = 0; i < dips.size(); ++i) {
+        cout << "Dip " << i + 1 << ": " << dips[i].peakTime
+             << " -> " << dips[i].troughTime
+             << " -> " << dips[i].recoveryTime
+             << " s; drop " << dips[i].speedDropKmh
+             << " km/h; recovery " << dips[i].speedRecoveryKmh
+             << " km/h\n";
+    }
+
+    if (clusters > 0) {
+        cout << "Interpretation: repeated higher-speed speed fluctuations "
+             << "found. This does NOT prove tailgating.\n";
+    }
+    else {
+        cout << "Interpretation: no repeated higher-speed oscillation "
+             << "cluster found.\n";
+    }
+}
+
+// Synthetic tests are independent of real scenario labels.
+bool runHighSpeedOscillationTests() {
+    int passed = 0;
+    int total = 0;
+
+    auto check = [&](bool works, const char* name) {
+        ++total;
+        if (works) ++passed;
+        cout << (works ? "PASS: " : "FAIL: ") << name << "\n";
+    };
+
+    vector<GpsSpeedReading> steady;
+    for (int i = 0; i <= 20; ++i)
+        steady.push_back({ static_cast<double>(i), 75.0 });
+    check(detectHighSpeedDips(steady).empty(), "Steady highway speed");
+
+    vector<GpsSpeedReading> traffic = {
+        {0, 0}, {1, 12}, {2, 16}, {3, 7}, {4, 1},
+        {5, 9}, {6, 17}, {7, 6}, {8, 0}, {9, 14}
+    };
+    check(detectHighSpeedDips(traffic).empty(), "Stop-and-go is not high-speed");
+
+    vector<GpsSpeedReading> repeated = {
+        {0, 76}, {1, 76}, {2, 75}, {3, 70}, {4, 65},
+        {5, 65}, {6, 69}, {7, 74}, {8, 76}, {9, 76},
+        {10, 75}, {11, 70}, {12, 64}, {13, 64},
+        {14, 69}, {15, 75}, {16, 76}, {17, 76}
+    };
+    vector<SpeedDipEvent> repeatedDips = detectHighSpeedDips(repeated);
+    check(repeatedDips.size() == 2, "Two highway speed dips and recoveries");
+    check(countHighSpeedOscillationClusters(repeatedDips) == 1,
+          "Two dips make one repeated oscillation cluster");
+
+    vector<GpsSpeedReading> smallChange = {
+        {0, 75}, {1, 74}, {2, 73}, {3, 74}, {4, 75}
+    };
+    check(detectHighSpeedDips(smallChange).empty(), "Small GPS variations ignored");
+
+    vector<GpsSpeedReading> withGap = {
+        {0, 76}, {1, 76}, {2, 69}, {3, 66},
+        {12, 65}, {13, 71}, {14, 76}
+    };
+    check(detectHighSpeedDips(withGap).empty(), "GPS gap breaks incomplete cycle");
+
+    cout << "High-speed detector tests: " << passed << "/"
+         << total << " passed\n";
+    return passed == total;
+}
+
+
+int main() {
     double standard = SafeThreshold("test_motion_data.csv");
 
     cout << "Normal Threshold limit: "
@@ -488,13 +846,62 @@ void analyzeAccelBrakeSequences(const string& fileName) {
     inspectAccelerationAxes("raw_data2.csv");
 
     // Analyse the new phyphox acceleration recording
-    analyzeAccelBrakeSequences("Linear Accelerometer.csv");
+    cout << "\n=== TRAFFIC RECORDING ===\n";
+    analyzeAccelBrakeSequences(
+        "recordings/traffic/Linear Accelerometer.csv"
+    );
+
+    cout << "\n=== HIGHWAY RECORDING ===\n";
+    analyzeAccelBrakeSequences(
+        "recordings/highway/Linear Accelerometer.csv"
+    );
+
+    cout << "\n=== MIXED RECORDING ===\n";
+    analyzeAccelBrakeSequences(
+        "recordings/mixed/Linear Accelerometer.csv"
+    );
 
     cout << "\n--- Event Detection Tests ---\n";
 
     if (!runDetectorTests()) {
         return 1;
     }
+    analyzeGpsContext("recordings/traffic/Location.csv");
+
+    analyzeGpsContext("recordings/highway/Location.csv");
+
+    analyzeGpsContext("recordings/mixed/Location.csv");
+
+    cout << "\n=== HIGH-SPEED OSCILLATION DETECTION ===\n";
+    analyzeHighSpeedOscillations("recordings/traffic/Location.csv");
+    analyzeHighSpeedOscillations("recordings/highway/Location.csv");
+    analyzeHighSpeedOscillations("recordings/mixed/Location.csv");
+
+    cout << "\n=== HIGH-SPEED DETECTOR TESTS ===\n";
+    if (!runHighSpeedOscillationTests()) {
+        return 1;
+    }
+
+    cout << "\n=== HIGH-SPEED OSCILLATION DETECTION ===\n";
+
+    analyzeHighSpeedOscillations(
+        "recordings/traffic/Location.csv"
+    );
+
+    analyzeHighSpeedOscillations(
+        "recordings/highway/Location.csv"
+    );
+
+    analyzeHighSpeedOscillations(
+        "recordings/mixed/Location.csv"
+    );
+
+    cout << "\n=== HIGH-SPEED DETECTOR TESTS ===\n";
+
+    if (!runHighSpeedOscillationTests()) {
+        return 1;
+    }
+
 
     return 0;
 }
