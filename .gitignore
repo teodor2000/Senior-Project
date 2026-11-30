@@ -1,0 +1,10 @@
+
+# Visual Studio temporary files
+.vs/
+**/x64/
+**/Debug/
+**/Release/
+*.vcxproj.user
+
+# Private driving recordings
+Senior_Project/recordings/

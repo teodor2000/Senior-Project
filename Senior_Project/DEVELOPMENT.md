@@ -232,3 +232,82 @@ The project scope now focuses on (1) Kaggle-based acceleration magnitude thresho
 
 ### Next implementation
 Integrate calibrated signed acceleration with the rapid-switching detector, then compare those intervals with the traffic reference before generating a `POSSIBLE_TAILGATING_PATTERN` warning. Do not label the warning as confirmed tailgating.
+
+
+## November 29, 2026 — Calibrated Motion Events and Additional Traffic Data
+
+### New recordings inspected
+- Additional traffic recording (combined phyphox sensors): `940 27.11` is approximately 13 minutes 13 seconds, with 39,739 acceleration samples and 795 GPS records (793 with valid speed).
+- Acceleration-only recording: `Acceleration (without g)` is approximately 23 minutes 41 seconds, with 142,490 valid samples and no corresponding GPS data. It is not synchronized with the 940 recording.
+- The new combined recording has an average GPS speed of approximately 14.02 km/h and a maximum of approximately 58.15 km/h. It is additional low-speed reference data, not confirmed proof of safe behaviour.
+- In the acceleration-only recording, 45 of 142,490 readings exceed the existing 6.3141 m/s^2 Kaggle reference; these are readings, not independent driving events.
+
+### Changes to RawProcessing.cpp
+- Replaced the redundant Y-axis-only `analyzeAccelBrakeSequences()` implementation with a real-recording analysis that reuses existing `loadAccelerationXYZ()`, `loadGpsSpeed()`, `calibrateLongitudinalAxis()` and `detectMotionEvents()`.
+- Added `smoothLongitudinalAcceleration()` to project the selected signed sensor axis and apply a trailing 0.25-second mean. Smoothing resets across timestamp gaps.
+- Added `detectContinuousEvents()` to process separate timestamp-continuous segments using the existing motion-event detector.
+- Added `countRapidBrakeAccelSwitches()` to identify braking-like deceleration followed by acceleration in two seconds or less. Also report acceleration-to-braking pairs as a diagnostic.
+- Added `analyzeCalibratedAccelBraking()` to analyse the three earlier GPS-equipped recordings plus the new 940 traffic recording.
+- Added four synthetic tests in `runCalibratedSwitchTests()` (reversed X axis, event order, isolated acceleration, and non-rapid changes).
+- Added a file-open/empty NORMAL-class check for the Kaggle threshold and a file-open check for the original acceleration comparison, preventing misleading output if data files are missing.
+- Permitted a slightly negative initial time value from the phyphox acceleration export (such as -0.001 s) while still rejecting unordered timestamps.
+
+### Preliminary results with provisional parameters
+Parameters: signed acceleration threshold +/-0.30 m/s^2; minimum event duration 0.30 s; smoothing 0.25 s; maximum brake-to-acceleration interval 2 s.
+
+| Recording | Selected axis (GPS-calibrated) | Rapid brake-to-acceleration switches |
+|---|---|---:|
+| Simulating Traffic | +Z (r approximately 0.388) | 0 |
+| Simulating Tailgating | -X (r approximately -0.534) | 27 |
+| Normal mixed with Sim tail | +Z (r approximately 0.525) | 2 |
+| New traffic recording (940 27.11) | +Y (r approximately 0.797) | 22 |
+
+The new traffic recording is approximately three times longer than the simulated-tailgating recording, so direct event counts must not be compared without normalizing by duration. Approximate rates are 1.66 vs 5.83 switches/minute, respectively. Differences are preliminary, and the dataset is too limited to assert sensitivity or specificity.
+
+### Verification
+- C++17 compilation with warnings enabled: PASS (independent environment).
+- Existing synthetic motion tests: 5/5 PASS (independent environment).
+- Existing axis calibration tests: 2/2 PASS (independent environment).
+- New calibrated-switch tests: 4/4 PASS (independent environment).
+- Four real GPS-equipped acceleration CSV files loaded and analysed.
+- Original full Kaggle and raw_data2.csv files were not available in the independent environment; a small test fixture was used to exercise the baseline path. Verify the original 6.3141 m/s^2 / 248,770 readings result in Visual Studio.
+- Visual Studio Debug x64 build and run: **[PENDING USER VERIFICATION]**.
+
+### Limitations and next batch
+- Classification still uses one GPS-calibrated signed axis per recording. Axis changes and weak correlations need careful interpretation.
+- Neither acceleration nor GPS proves actual following distance or confirms use of the brake pedal.
+- No tailgating warning is generated yet: this batch only measures switching events.
+- Next: calculate rapid switching within 30-second windows, synchronize those windows to the GPS speed profile, compare against both traffic recordings, and add synthetic warning/negative-reference tests.
+- Do not choose thresholds solely to maximize warnings on the recording labeled simulated tailgating. Validate with held-out segments or new recordings and document ambiguous results.
+
+## November 29, 2026 — Separate Unit Tests from Application
+
+### Reason
+The existing single `RawProcessing.cpp` file mixed production algorithms, real-recording analysis, and synthetic unit tests. The program also executed all tests during every normal data-analysis run. This change organizes the same functionality into separate source files and provides a standalone unit-test executable. It does not change the detection thresholds, event algorithms, calibration calculations, or recording data.
+
+### File organization
+- `RawProcessing.cpp`: production `main()` only; evaluates the Kaggle reference and runs the real-recording analyses. Does **not** invoke tests.
+- `DrivingAnalysis.h`: shared data structures and declarations for functions used by the application and unit tests.
+- `DrivingAnalysis.cpp`: existing production algorithms (CSV loading, reference threshold, GPS context, axis calibration, smoothing, event detection, rapid-switch counting, and report output).
+- `Tests.cpp`: moved `runDetectorTests()`, `runAxisCalibrationTests()`, and `runCalibratedSwitchTests()` into a separate executable with its own `main()`.
+- No C++ classes, external testing frameworks, or changes to detection results were introduced.
+
+### Build and testing
+Both executables must link `DrivingAnalysis.cpp`. `RawProcessing.cpp` and `Tests.cpp` must **not** be built into the same executable because both contain `main()`.
+
+Example C++17 builds from this folder:
+
+```bash
+g++ -std=c++17 RawProcessing.cpp DrivingAnalysis.cpp -o DrivingApp
+g++ -std=c++17 Tests.cpp DrivingAnalysis.cpp -o DrivingTests
+```
+
+- Independent environment: both targets compile under C++17 with `-Wall -Wextra -pedantic`.
+- `DrivingTests`: 11/11 synthetic checks passed (5 event, 2 calibration, 4 rapid-switch checks).
+- `DrivingApp`: real-recording analysis continues to run without printing unit-test results (checked with available recorded data and a small Kaggle-baseline fixture).
+- Visual Studio Debug x64 build of the newly separated projects: **pending local verification**.
+
+### Current limitations and next step
+- Unit tests are synthetic and should not be represented as accuracy metrics for real driving.
+- The calibration remains preliminary; the prototype does not yet output possible-tailgating warnings.
+- Next development batch: group rapid switches into 30-second intervals and combine them with GPS speed and both traffic references.

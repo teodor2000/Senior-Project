@@ -139,13 +139,15 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\Source1.cpp">
-      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
-    </ClCompile>
+    <ClCompile Include="DrivingAnalysis.cpp" />
     <ClCompile Include="RawProcessing.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\raw_data.csv" />
+    <None Include="DEVELOPMENT.md" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="DrivingAnalysis.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

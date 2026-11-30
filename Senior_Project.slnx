@@ -3,5 +3,9 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Folder Name="/Solution Items/">
+    <File Path="README.md" />
+  </Folder>
   <Project Path="Senior_Project/Senior_Project.vcxproj" Id="705be366-eeea-44ba-9b1b-247f67d5f866" />
+  <Project Path="Senior_Project_Tests/Senior_Project_Tests.vcxproj" Id="60716b6a-c2a0-46d7-ba2c-c6a7497ac4c0" />
 </Solution>

@@ -15,10 +15,10 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\Source1.cpp">
+    <ClCompile Include="RawProcessing.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="RawProcessing.cpp">
+    <ClCompile Include="DrivingAnalysis.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
@@ -26,5 +26,11 @@
     <None Include="..\raw_data.csv">
       <Filter>Source Files</Filter>
     </None>
+    <None Include="DEVELOPMENT.md" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="DrivingAnalysis.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>
