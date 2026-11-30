@@ -311,3 +311,43 @@ g++ -std=c++17 Tests.cpp DrivingAnalysis.cpp -o DrivingTests
 - Unit tests are synthetic and should not be represented as accuracy metrics for real driving.
 - The calibration remains preliminary; the prototype does not yet output possible-tailgating warnings.
 - Next development batch: group rapid switches into 30-second intervals and combine them with GPS speed and both traffic references.
+
+## November 30, 2026 — Combined 30-Second Switching and GPS Warning Prototype
+
+### Implementation
+- Added `SwitchWindow` and `buildSwitchWindows()` to count rapid **braking-like deceleration → acceleration** transitions in fixed, non-overlapping 30-second windows. A transition must begin within two seconds after the previous braking event ends; it is assigned to the window containing the acceleration event's start time.
+- Computed each window's mean GPS speed and fraction of GPS readings at or above 50 km/h. The provisional higher-speed gate requires mean speed >= 60 km/h, >= 60% of readings at >= 50 km/h, at least 10 GPS readings, at least 15 seconds of observation, and no GPS gap longer than three seconds.
+- Added `deriveTrafficSwitchReference()`. It uses the **maximum 30-second switch count across both traffic recordings**, without considering their GPS speeds. The provisional switch threshold is `max(3, trafficMaximum + 1)`.
+- Before enabling warnings, the simulated-tailgating reference must contain at least two high-speed windows meeting the reference-derived switch count. Otherwise the traffic comparison is **inconclusive** and warnings are suppressed.
+- Added `isPossibleTailgatingWindow()` and `analyzeDrivingScenarios()` for the four GPS-equipped recordings, all analysed through the same pipeline.
+- Removed the older `analyzeCalibratedAccelBraking()` and unused GPS context/axis-printing wrappers. Kept baseline Kaggle processing, XYZ loading, calibration, smoothing, event detection, and existing tests. The production `main()` calls one combined analysis, rather than repeatedly loading and analysing the same scenarios through independent diagnostic functions.
+- Added nine synthetic unit tests to the separate tests executable, covering window allocation, sustained speed, low-speed exclusion, incomplete GPS, both traffic references, provisional positive-reference support, inconclusive comparisons, and missing input.
+
+### Independent build and test results
+- Production and test executables compiled using `g++ -std=c++17 -O2 -Wall -Wextra -pedantic`.
+- All 20/20 synthetic unit tests passed: 5 basic motion, 2 axis calibration, 4 rapid switching, and 9 window/reference/warning tests.
+- Real-recording analysis results (provisional parameters):
+
+| Recording | Rapid brake→accelerate switches | Highest count / 30 s | Warning windows |
+|---|---:|---:|---:|
+| Original simulated traffic | 0 | 0 | 0 |
+| Additional traffic (940 27.11) | 22 | 3 | 0 |
+| Simulated tailgating | 27 | 5 | 4 |
+| Mixed, unannotated recording | 2 | 2 | 0 |
+
+- Traffic reference maximum was 3 switches / 30 s; provisional threshold was therefore 4. Four high-speed windows in the simulated-tailgating recording met the warning criteria: **90–120 s**, **150–180 s**, **210–240 s**, and **240–270 s**.
+- The original `test_motion_data.csv` and `raw_data2.csv` were not available in the independent environment. A two-row baseline fixture was used to check executable flow; the full 6.3141 m/s² baseline and 248,770 records must be verified in Visual Studio.
+- Visual Studio Debug x64 verification of this new batch: **PENDING LOCAL TEST**.
+
+### Interpretation and limitations
+- A `POSSIBLE_TAILGATING_PATTERN` label indicates rapid deceleration–acceleration switches **while moving at sustained higher speed**, not proof of close following. No distance to the preceding vehicle or actual brake-pedal signal is available.
+- Both traffic recordings were used to derive the threshold; therefore **zero alerts in those recordings are not independent validation evidence**. The simulated reference was used to check whether the negative-derived threshold separated the pilot recordings. The positive simulation and traffic recordings do not constitute independent ground-truth labels.
+- The mixed recording contains no annotated time where the simulated behaviour begins. Its lack of warnings may indicate missed behaviour or a truly less pronounced pattern; it cannot be scored as a correct negative. Obtain time annotations or independent new recordings for meaningful sensitivity/false-positive evaluation.
+- A different longitudinal sensor axis is calibrated per recording using GPS from the recording itself. This is acceptable for exploratory batch processing but does not validate transfer to unseen trips or guarantee sensor orientation is fixed. A separate calibration phase or consistent phone mount would improve methodology.
+- Thirty-second fixed windows can split a pattern at window boundaries; partial final windows are not evaluated. Speed thresholds and acceleration-event thresholds remain provisional and should not be portrayed as established safety standards.
+- Avoid unsafe manoeuvres to collect more positive examples. No changes to original recordings were made.
+
+### Remaining steps
+1. Build both Visual Studio projects, run real CSV files, and confirm 20/20 unit tests.
+2. Obtain or annotate the actual timing of the simulated behaviour in the mixed recording. Evaluate missed and false warnings and document limitations.
+3. Validate with separately collected, safely obtained trips before claiming detection performance; then finish README, final report, and presentation.

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <cmath>
+#include <algorithm>
 
 using namespace std;
 // Convert a string to a double, returning 0.0 for invalid input.
@@ -293,74 +294,6 @@ while (getline(file, line)) {
 return readings;
 }
 
-void analyzeGpsContext(const string& fileName) {
-    int skipped = 0;
-    vector<GpsSpeedReading> gps = loadGpsSpeed(fileName, skipped);
-
-    cout << "\n--- GPS Speed Context: " << fileName << " ---\n";
-    cout << "Valid GPS speeds: " << gps.size() << "\n";
-    cout << "Skipped rows: " << skipped << "\n";
-
-    if (gps.size() < 2) {
-        cout << "Not enough valid GPS data.\n";
-        return;
-    }
-
-    double measuredTime = 0.0;
-    double distanceKmhSeconds = 0.0;
-    double below15 = 0.0;
-    double above60 = 0.0;
-    double maximumSpeed = 0.0;
-    int nearStopEpisodes = (gps[0].speedKmh < 5.0) ? 1 : 0;
-
-    for (size_t i = 0; i < gps.size(); ++i) {
-        if (gps[i].speedKmh > maximumSpeed)
-            maximumSpeed = gps[i].speedKmh;
-
-        if (i == 0) continue;
-
-        double dt = gps[i].time - gps[i - 1].time;
-        if (dt <= 0.0 || dt > 5.0) continue; // Ignore long GPS gaps.
-
-        double speed = (gps[i - 1].speedKmh + gps[i].speedKmh) / 2.0;
-        measuredTime += dt;
-        distanceKmhSeconds += speed * dt;
-
-        if (speed < 15.0) below15 += dt;
-        if (speed > 60.0) above60 += dt;
-
-        if (gps[i - 1].speedKmh >= 5.0 && gps[i].speedKmh < 5.0)
-            ++nearStopEpisodes;
-    }
-
-    if (measuredTime == 0.0) {
-        cout << "No usable consecutive GPS intervals.\n";
-        return;
-    }
-
-    double averageSpeed = distanceKmhSeconds / measuredTime;
-    double percentLow = 100.0 * below15 / measuredTime;
-    double percentHigh = 100.0 * above60 / measuredTime;
-
-    cout << "GPS-covered time: " << measuredTime << " s\n";
-    cout << "Time-weighted average speed: " << averageSpeed << " km/h\n";
-    cout << "Maximum reported speed: " << maximumSpeed << " km/h\n";
-    cout << "Time below 15 km/h: " << percentLow << "%\n";
-    cout << "Time above 60 km/h: " << percentHigh << "%\n";
-    cout << "Near-stop episodes (<5 km/h): " << nearStopEpisodes << "\n";
-
-    // Preliminary trip-level context, not a driver-safety verdict.
-    if (percentLow >= 60.0 && nearStopEpisodes >= 2) {
-        cout << "Speed context: predominantly stop-and-go\n";
-    }
-    else if (percentHigh >= 60.0) {
-        cout << "Speed context: predominantly higher-speed driving\n";
-    }
-    else {
-        cout << "Speed context: mixed or inconclusive\n";
-    }
-}
-
 // GPS-only speed oscillation prototype retired after changing project scope.
 // GPS loading and speed-context analysis remain above.
 
@@ -494,31 +427,6 @@ AxisCalibration calibrateLongitudinalAxis(
     return result;
 }
 
-void printAxisCalibration(const string& accelerationFile, const string& gpsFile) {
-    int skippedAccel = 0, skippedGps = 0;
-    vector<AccelXYZ> accel = loadAccelerationXYZ(accelerationFile, skippedAccel);
-    vector<GpsSpeedReading> gps = loadGpsSpeed(gpsFile, skippedGps);
-    AxisCalibration calibration = calibrateLongitudinalAxis(accel, gps);
-
-    cout << "\n--- GPS-based axis calibration: " << accelerationFile << " ---\n";
-    cout << "Acceleration samples: " << accel.size()
-         << "; skipped: " << skippedAccel << "\n";
-    cout << "GPS samples: " << gps.size() << "; skipped: " << skippedGps << "\n";
-    cout << "GPS intervals compared: " << calibration.intervalsUsed << "\n";
-    cout << "Correlations: X=" << calibration.correlation[0]
-         << " Y=" << calibration.correlation[1]
-         << " Z=" << calibration.correlation[2] << "\n";
-
-    if (calibration.selectedAxis == -1) {
-        cout << "Longitudinal axis: inconclusive\n";
-    } else {
-        const char* axisNames[] = { "X", "Y", "Z" };
-        cout << "Candidate longitudinal axis: "
-             << (calibration.sign < 0 ? "-" : "+")
-             << axisNames[calibration.selectedAxis] << "\n";
-    }
-}
-
 // Builds a signed longitudinal signal from the GPS-calibrated axis.
 // The trailing moving average smooths over 0.25 seconds, without joining data gaps.
 vector<MotionSample> smoothLongitudinalAcceleration(
@@ -594,38 +502,201 @@ int countRapidBrakeAccelSwitches(
     return switches;
 }
 
-// Diagnostic output only. Warning thresholds and the traffic comparison come later.
-void analyzeCalibratedAccelBraking(
-    const string& accelFile, const string& gpsFile, const string& label)
+// Windows are anchored to the start of each phyphox recording (t=0).
+// Only complete windows are compared. A switch is assigned by the start time
+// of the acceleration event after braking. GPS is used only for speed context.
+vector<SwitchWindow> buildSwitchWindows(
+    const vector<MotionEvent>& events,
+    const vector<GpsSpeedReading>& gps,
+    double durationSeconds)
 {
-    int skippedAccel = 0, skippedGps = 0;
-    vector<AccelXYZ> accel = loadAccelerationXYZ(accelFile, skippedAccel);
-    vector<GpsSpeedReading> gps = loadGpsSpeed(gpsFile, skippedGps);
-    cout << "\n--- Calibrated motion: " << label << " ---\n";
-    cout << "Acceleration readings: " << accel.size() << "; skipped: "
-         << skippedAccel << "; GPS: " << gps.size() << "\n";
-    AxisCalibration calibration = calibrateLongitudinalAxis(accel, gps);
-    if (calibration.selectedAxis == -1) {
-        cout << "Axis calibration inconclusive; events not classified.\n";
-        return;
+    vector<SwitchWindow> windows;
+    if (gps.size() < 2 || durationSeconds <= 0.0)
+        return windows;
+
+    int count = static_cast<int>(gps.back().time / durationSeconds);
+    if (count <= 0 || count > 100000) return windows;
+    windows.resize(count);
+    for (int i = 0; i < count; ++i) {
+        windows[i].startTime = i * durationSeconds;
+        windows[i].endTime = (i + 1) * durationSeconds;
     }
-    const char* axes[] = { "X", "Y", "Z" };
-    cout << "Candidate axis: " << (calibration.sign > 0 ? "+" : "-")
-         << axes[calibration.selectedAxis] << " (r="
-         << calibration.correlation[calibration.selectedAxis] << ")\n";
-    auto samples = smoothLongitudinalAcceleration(accel, calibration);
-    auto events = detectContinuousEvents(samples);
-    int accelEvents = 0, brakeEvents = 0;
-    for (const MotionEvent& e : events) {
-        if (e.type == MotionType::Accelerating) ++accelEvents;
-        if (e.type == MotionType::Braking) ++brakeEvents;
+
+    for (size_t i = 1; i < events.size(); ++i) {
+        double gap = events[i].startTime - events[i - 1].endTime;
+        if (events[i - 1].type != MotionType::Braking ||
+            events[i].type != MotionType::Accelerating ||
+            gap < 0.0 || gap > 2.0) continue;
+        int index = static_cast<int>(events[i].startTime / durationSeconds);
+        if (events[i].startTime >= 0.0 && index >= 0 && index < count)
+            ++windows[index].rapidSwitches;
     }
-    cout << "Acceleration events: " << accelEvents << "\n";
-    cout << "Braking-like deceleration events: " << brakeEvents << "\n";
-    cout << "Rapid brake->accelerate switches (<=2 s): "
-         << countRapidBrakeAccelSwitches(events) << "\n";
-    cout << "Acceleration->braking switches (<=2 s): "
-         << countAccelBrakePairs(events, 2.0) << "\n";
-    cout << "Status: pattern measurement only; no tailgating verdict yet.\n";
+
+    size_t gpsIndex = 0;
+    for (SwitchWindow& window : windows) {
+        while (gpsIndex < gps.size() && gps[gpsIndex].time < window.startTime)
+            ++gpsIndex;
+        double totalSpeed = 0.0;
+        int above50 = 0;
+        double firstTime = -1.0, lastTime = -1.0;
+        bool excessiveGap = false;
+        while (gpsIndex < gps.size() && gps[gpsIndex].time < window.endTime) {
+            const auto& point = gps[gpsIndex++];
+            if (firstTime < 0.0) firstTime = point.time;
+            if (lastTime >= 0.0 && point.time - lastTime > 3.0)
+                excessiveGap = true;
+            lastTime = point.time;
+            totalSpeed += point.speedKmh;
+            if (point.speedKmh >= 50.0) ++above50;
+            ++window.gpsReadings;
+        }
+        if (window.gpsReadings == 0) continue;
+        window.meanSpeedKmh = totalSpeed / window.gpsReadings;
+        window.sufficientGps = window.gpsReadings >= 10 &&
+            lastTime - firstTime >= 15.0 && !excessiveGap;
+        window.sustainedHighSpeed = window.sufficientGps &&
+            window.meanSpeedKmh >= 60.0 &&
+            static_cast<double>(above50) / window.gpsReadings >= 0.60;
+    }
+    return windows;
 }
 
+// Learn only the switch count from BOTH low-speed traffic references.
+// Speed is deliberately ignored in this pattern comparison; it is a separate gate.
+TrafficSwitchReference deriveTrafficSwitchReference(
+    const vector<SwitchWindow>& trafficA,
+    const vector<SwitchWindow>& trafficB,
+    const vector<SwitchWindow>& simulatedTailgating)
+{
+    TrafficSwitchReference reference;
+    if (trafficA.empty() || trafficB.empty() || simulatedTailgating.empty())
+        return reference;
+
+    reference.usable = true;
+    for (const auto& w : trafficA)
+        if (w.rapidSwitches > reference.trafficMaximum)
+            reference.trafficMaximum = w.rapidSwitches;
+    for (const auto& w : trafficB)
+        if (w.rapidSwitches > reference.trafficMaximum)
+            reference.trafficMaximum = w.rapidSwitches;
+
+    // At least three switches, strictly more than the traffic maximum.
+    reference.requiredSwitches = max(3, reference.trafficMaximum + 1);
+    for (const auto& w : simulatedTailgating)
+        if (w.sustainedHighSpeed && w.rapidSwitches >= reference.requiredSwitches)
+            ++reference.supportingPositiveWindows;
+
+    // Require repeated positive-reference support, not a single unusual window.
+    reference.distinguishable = reference.supportingPositiveWindows >= 2;
+    return reference;
+}
+
+bool isPossibleTailgatingWindow(
+    const SwitchWindow& window, const TrafficSwitchReference& reference)
+{
+    return reference.usable && reference.distinguishable &&
+        window.sustainedHighSpeed &&
+        window.rapidSwitches >= reference.requiredSwitches;
+}
+
+namespace {
+struct Scenario {
+    string label;
+    bool ready = false;
+    AxisCalibration axis;
+    int events = 0;
+    int switches = 0;
+    vector<SwitchWindow> windows;
+};
+
+Scenario loadScenario(const string& label, const string& folder) {
+    Scenario result;
+    result.label = label;
+    int skippedAccel = 0, skippedGps = 0;
+    auto accel = loadAccelerationXYZ(
+        "recordings/" + folder + "/Linear Accelerometer.csv", skippedAccel);
+    auto gps = loadGpsSpeed("recordings/" + folder + "/Location.csv", skippedGps);
+    if (accel.empty() || gps.size() < 2) return result;
+
+    result.axis = calibrateLongitudinalAxis(accel, gps);
+    if (result.axis.selectedAxis < 0) return result;
+
+    auto samples = smoothLongitudinalAcceleration(accel, result.axis);
+    auto events = detectContinuousEvents(samples);
+    result.events = static_cast<int>(events.size());
+    result.switches = countRapidBrakeAccelSwitches(events);
+    result.windows = buildSwitchWindows(events, gps);
+    result.ready = !result.windows.empty();
+    return result;
+}
+
+void printScenario(const Scenario& scenario, const TrafficSwitchReference& rule) {
+    cout << "\n--- " << scenario.label << " ---\n";
+    if (!scenario.ready) {
+        cout << "INCONCLUSIVE: missing data or unreliable axis calibration.\n";
+        return;
+    }
+    const char* axisNames[] = { "X", "Y", "Z" };
+    cout << "Candidate axis: " << (scenario.axis.sign > 0 ? "+" : "-")
+         << axisNames[scenario.axis.selectedAxis] << "; motion events: "
+         << scenario.events << "; rapid brake->accel switches: "
+         << scenario.switches << "\n";
+
+    int warnings = 0;
+    int strongest = 0;
+    const SwitchWindow* peak = nullptr;
+    for (const auto& w : scenario.windows) {
+        if (w.rapidSwitches > strongest) {
+            strongest = w.rapidSwitches;
+            peak = &w;
+        }
+        if (!w.sustainedHighSpeed || w.rapidSwitches < rule.requiredSwitches ||
+            !rule.usable) continue;
+        if (isPossibleTailgatingWindow(w, rule)) {
+            ++warnings;
+            cout << "POSSIBLE_TAILGATING_PATTERN: " << w.startTime << "-"
+                 << w.endTime << " s, " << w.rapidSwitches << " switches, mean "
+                 << w.meanSpeedKmh << " km/h\n";
+        } else {
+            cout << "RAPID_SWITCHING_AT_SPEED (reference inconclusive): "
+                 << w.startTime << "-" << w.endTime << " s\n";
+        }
+    }
+    if (peak)
+        cout << "Peak 30-s switching: " << strongest << " ("
+             << peak->startTime << "-" << peak->endTime << " s)\n";
+    cout << "Warning windows: " << warnings << "\n";
+}
+} // namespace
+
+void analyzeDrivingScenarios() {
+    const Scenario traffic = loadScenario("Original traffic reference", "traffic");
+    const Scenario additional = loadScenario("Additional traffic reference", "traffic_extra");
+    const Scenario simulated = loadScenario("Simulated tailgating reference", "highway");
+    const Scenario mixed = loadScenario("Mixed, unannotated recording", "mixed");
+
+    TrafficSwitchReference rule;
+    if (traffic.ready && additional.ready && simulated.ready)
+        rule = deriveTrafficSwitchReference(
+            traffic.windows, additional.windows, simulated.windows);
+
+    cout << "\n=== COMBINED ACCELERATION + GPS ANALYSIS ===\n";
+    if (!rule.usable) {
+        cout << "Traffic comparison: INCONCLUSIVE (reference file missing).\n";
+    } else {
+        cout << "Traffic maximum switches / 30 s: " << rule.trafficMaximum << "\n"
+             << "Candidate threshold (strictly above traffic): "
+             << rule.requiredSwitches << "\n"
+             << "Simulated high-speed windows meeting threshold: "
+             << rule.supportingPositiveWindows << "\n"
+             << "Reference comparison: "
+             << (rule.distinguishable ? "PRELIMINARILY DISTINGUISHABLE" : "INCONCLUSIVE")
+             << "\n";
+    }
+    printScenario(traffic, rule);
+    printScenario(additional, rule);
+    printScenario(simulated, rule);
+    printScenario(mixed, rule);
+    cout << "\nWarnings indicate switching patterns at speed, not measured "
+            "following distance or confirmed tailgating.\n";
+}

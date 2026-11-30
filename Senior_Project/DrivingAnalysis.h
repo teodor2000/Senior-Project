@@ -44,10 +44,6 @@ struct AxisCalibration {
 double SafeThreshold(const std::string testFile);
 void evaluateDrivingData(const std::string rawFile, double threshold);
 void inspectAccelerationAxes(const std::string& rawFile);
-void analyzeGpsContext(const std::string& fileName);
-void analyzeCalibratedAccelBraking(const std::string& accelFile,
-                                  const std::string& gpsFile,
-                                  const std::string& label);
 
 // Reusable algorithms tested using synthetic inputs.
 MotionType classifyMotion(double acceleration, double threshold);
@@ -69,3 +65,34 @@ std::vector<MotionEvent> detectContinuousEvents(
     double maximumSampleGap = 0.2);
 int countRapidBrakeAccelSwitches(
     const std::vector<MotionEvent>& events, double maximumGapSeconds = 2.0);
+
+// Fixed 30-second windows: switches are acceleration patterns; GPS supplies speed context.
+struct SwitchWindow {
+    double startTime = 0.0;
+    double endTime = 0.0;
+    int rapidSwitches = 0;
+    int gpsReadings = 0;
+    double meanSpeedKmh = 0.0;
+    bool sufficientGps = false;
+    bool sustainedHighSpeed = false;
+};
+
+struct TrafficSwitchReference {
+    int trafficMaximum = 0;
+    int requiredSwitches = 0;
+    int supportingPositiveWindows = 0;
+    bool usable = false;
+    bool distinguishable = false;
+};
+
+std::vector<SwitchWindow> buildSwitchWindows(
+    const std::vector<MotionEvent>& events,
+    const std::vector<GpsSpeedReading>& gps,
+    double durationSeconds = 30.0);
+TrafficSwitchReference deriveTrafficSwitchReference(
+    const std::vector<SwitchWindow>& trafficA,
+    const std::vector<SwitchWindow>& trafficB,
+    const std::vector<SwitchWindow>& simulatedTailgating);
+bool isPossibleTailgatingWindow(
+    const SwitchWindow& window, const TrafficSwitchReference& reference);
+void analyzeDrivingScenarios();
