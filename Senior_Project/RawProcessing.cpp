@@ -1,79 +1,29 @@
+#include "DrivingAnalysis.h"
 #include <iostream>
-#include <fstream>
-#include <sstream>
-#include <string>
-#include <vector>
-#include <cmath>
 
 using namespace std;
 
-double safe_stod(string val) {
-    double number = 0.0;
-    stringstream x(val);
-    x >> number;
-    return number;
-}
-
-double SafeThreshold(const string testFile) {
-    ifstream file(testFile);
-    string line, val, classification;
-    double maxAccel = 0.0, x, y, z, magnitude;
-
-    getline(file, line);
-
-    while (getline(file, line)) {
-        stringstream ss(line);
-        getline(ss, val, ','); x = safe_stod(val);
-        getline(ss, val, ','); y = safe_stod(val);
-        getline(ss, val, ','); z = safe_stod(val);
-
-        for (int i = 0; i < 3; i++) {
-            getline(ss, val, ',');
-        }
-        getline(ss, classification, ',');
-
-        if (classification.find("NORMAL") != string::npos) {
-            magnitude = sqrt((x * x) + (y * y) + (z * z));
-            if (magnitude > maxAccel) {
-                maxAccel = magnitude;
-            }
-        }
-    }
-    return maxAccel;
-}
-
-void evaluateDrivingData(const string rawFile, double threshold) {
-    ifstream file(rawFile);
-    string line, val;
-    double absolute_accel;
-    int total = 0, aggressive = 0;
-
-    getline(file, line);
-
-    while (getline(file, line)) {
-        stringstream ss(line);
-        for (int i = 0; i < 4; i++) {
-            getline(ss, val, ',');
-        }
-
-        getline(ss, val, ',');
-        absolute_accel = safe_stod(val);
-
-        if (absolute_accel > threshold) {
-            aggressive++;
-        }
-        total++;
-    }
-
-    cout << "Total records processed: " << total << "\n";
-    cout << "Aggressive events detected: " << aggressive << "\n";
-}
-
 int main() {
     double standard = SafeThreshold("test_motion_data.csv");
+    if (standard < 0.0) return 1;
+
     cout << "Normal Threshold limit: " << standard << " m/s^2\n";
+    evaluateDrivingData("raw_data2.csv", standard, "raw_data2");
+    cout << "\n=== ACCELERATION-ONLY TRAFFIC RECORDING ===\n";
+    evaluateDrivingData("recordings/traffic_accel_only/Raw Data.csv", standard,
+                        "traffic_accel_only");
 
-    evaluateDrivingData("raw_data2.csv", standard);
+    // Recordings with GPS: each maneuver is labelled braking or acceleration.
+    cout << "\n=== AGGRESSIVE MANEUVERS IN GPS RECORDINGS ===\n";
+    evaluateGpsRecording("Original traffic reference", "traffic", standard);
+    evaluateGpsRecording("Additional traffic reference", "traffic_extra", standard);
+    evaluateGpsRecording("Simulated tailgating reference", "highway", standard);
+    evaluateGpsRecording("Mixed, unannotated recording", "mixed", standard);
+    inspectAccelerationAxes("raw_data2.csv");
 
+    // The same analysis pipeline is applied to both references and the mixed trip.
+    TailgatingAnalyzer tailgating;
+    tailgating.run();
+    cout << "\nDetection results written to results/ (used by Visualization.py).\n";
     return 0;
 }
