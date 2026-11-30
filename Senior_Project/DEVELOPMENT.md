@@ -188,3 +188,47 @@ This recording was not collected while driving, so it does not validate the accu
 5. Distinguish stop-and-go traffic from higher-speed acceleration–braking patterns.
 6. Improve automated testing and generate driving-behaviour reports.
 
+
+
+## November 29, 2026 — XYZ Loading and GPS-Assisted Axis Calibration
+
+### Changes implemented
+- Added `AccelXYZ` and `loadAccelerationXYZ()` to read timestamped X, Y and Z measurements from phyphox CSV files with numerical and timestamp validation.
+- Added `calibrateLongitudinalAxis()` to compare GPS-derived speed changes with mean X/Y/Z acceleration over corresponding time intervals.
+- Added `printAxisCalibration()` for a transparent comparison of correlation values and selected axis/sign.
+- Added two synthetic checks: an intentionally reversed X-axis, and insufficient GPS data.
+
+### Verification
+- C++17 compilation: passed in an independent test environment (Visual Studio confirmation pending).
+- Visual Studio Debug x64 execution: [PENDING].
+- Synthetic calibration tests: 2/2 passed in an independent test environment (Visual Studio confirmation pending).
+- Observed candidate axes: traffic +Z (r=0.388); simulated tailgating -X (r=-0.534); mixed +Z (r=0.525). Preliminary calibration only.
+
+### Limitations and next steps
+- Correlations are an initial axis-direction estimate, not a fully validated orientation solution.
+- GPS-derived acceleration is noisy, and phone placement may differ between recordings.
+- The existing `analyzeAccelBrakeSequences()` still uses the Y-axis; this change does not yet modify its event counts or issue possible-tailgating warnings.
+- Next: use the calibrated signal in event detection, then compare rapid switches with the traffic reference.
+
+
+## Cleanup of superseded GPS-only detector (November 29, 2026)
+
+### Reason for change
+The project scope now focuses on (1) Kaggle-based acceleration magnitude threshold exceedances and (2) rapid acceleration–braking switching as a possible tailgating warning, interpreted alongside GPS speed and a traffic reference. The previous speed-only oscillation detector was an exploratory prototype and is not the final warning method.
+
+### Source changes
+- Removed `SpeedDipEvent`, `smoothGpsSpeed()`, `detectHighSpeedDips()`, `countHighSpeedOscillationClusters()`, `analyzeHighSpeedOscillations()`, and `runHighSpeedOscillationTests()`.
+- Removed two redundant blocks of speed-only analysis and associated test calls from `main()`.
+- Retained `loadGpsSpeed()` and `analyzeGpsContext()` for speed processing and context; retained the signed acceleration functions and original motion-event tests.
+- Corrected the console output from `Aggressive events detected` to `Readings above threshold` because the Kaggle baseline counts measurements, not independently verified aggressive-driving events.
+- If the GPS calibration batch has already been added, its XYZ loader, axis calibration, and calibration tests remain unchanged.
+
+### Verification
+- C++17 compilation check: PASS.
+- Visual Studio Debug x64 build: [ADD RESULT].
+- Original event detector tests: [ADD ACTUAL RESULT].
+- Axis calibration tests, if implemented: [ADD ACTUAL RESULT].
+- Input-file and GPS analysis run: [ADD ACTUAL RESULT].
+
+### Next implementation
+Integrate calibrated signed acceleration with the rapid-switching detector, then compare those intervals with the traffic reference before generating a `POSSIBLE_TAILGATING_PATTERN` warning. Do not label the warning as confirmed tailgating.

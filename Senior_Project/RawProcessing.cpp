@@ -41,7 +41,7 @@ double SafeThreshold(const string testFile) {
     }
     return maxAccel;
 }
-// Evaluate the driving data against a threshold for aggressive events.
+// Count acceleration measurements exceeding the reference threshold.
 void evaluateDrivingData(const string rawFile, double threshold) {
     ifstream file(rawFile);
     string line, val;
@@ -66,7 +66,7 @@ void evaluateDrivingData(const string rawFile, double threshold) {
     }
 
     cout << "Total records processed: " << total << "\n";
-    cout << "Aggressive events detected: " << aggressive << "\n";
+    cout << "Readings above threshold: " << aggressive << "\n";
 }
 
 // Inspect the acceleration axes to determine the range of values.
@@ -606,235 +606,208 @@ void analyzeGpsContext(const string& fileName) {
     }
 }
 
-// ADDITION TO RawProcessing.cpp
-// Paste below analyzeGpsContext() and above main().
-// Uses GpsSpeedReading and loadGpsSpeed() from gps_context_addition.cpp.
-// Requires the standard headers already in the project:
-// <iostream>, <string>, <vector>, <cmath>
-// No new classes or external libraries.
+// GPS-only speed oscillation prototype retired after changing project scope.
+// GPS loading and speed-context analysis remain above.
 
-struct SpeedDipEvent {
-    double peakTime;
-    double troughTime;
-    double recoveryTime;
-    double speedDropKmh;
-    double speedRecoveryKmh;
+// CHANGE 2: Load timestamps and all three linear acceleration axes.
+struct AccelXYZ {
+    double time;
+    double x;
+    double y;
+    double z;
 };
 
-// A 3-sample median suppresses isolated GPS speed spikes.
-// Do not smooth across a GPS data gap greater than 3 seconds.
-vector<double> smoothGpsSpeed(const vector<GpsSpeedReading>& gps) {
-    vector<double> smooth;
-    smooth.reserve(gps.size());
+vector<AccelXYZ> loadAccelerationXYZ(const string& fileName, int& skipped) {
+    vector<AccelXYZ> samples;
+    skipped = 0;
+    ifstream file(fileName);
+    if (!file.is_open()) {
+        cout << "Cannot open acceleration file: " << fileName << "\n";
+        return samples;
+    }
 
-    for (size_t i = 0; i < gps.size(); ++i) {
-        double current = gps[i].speedKmh;
-        bool hasNeighbors = i > 0 && i + 1 < gps.size() &&
-            gps[i].time - gps[i - 1].time <= 3.0 &&
-            gps[i + 1].time - gps[i].time <= 3.0;
+    string line;
+    getline(file, line);  // Skip CSV header.
+    while (getline(file, line)) {
+        stringstream ss(line);
+        string fields[4];
+        bool complete = true;
+        for (int i = 0; i < 4; ++i) {
+            if (!getline(ss, fields[i], ',')) {
+                complete = false;
+                break;
+            }
+        }
 
-        if (!hasNeighbors) {
-            smooth.push_back(current);
+        double values[4] = { 0, 0, 0, 0 };
+        for (int i = 0; complete && i < 4; ++i) {
+            if (!parseGpsNumber(fields[i], values[i]))
+                complete = false;
+        }
+
+        if (!complete || values[0] < 0 ||
+            (!samples.empty() && values[0] <= samples.back().time)) {
+            ++skipped;
             continue;
         }
-
-        double previous = gps[i - 1].speedKmh;
-        double next = gps[i + 1].speedKmh;
-        // Median of three, without any additional headers.
-        double minimum = std::fmin(previous, std::fmin(current, next));
-        double maximum = std::fmax(previous, std::fmax(current, next));
-        smooth.push_back(previous + current + next - minimum - maximum);
+        samples.push_back({ values[0], values[1], values[2], values[3] });
     }
-    return smooth;
+    return samples;
 }
 
-// Detect peak -> trough -> recovery in the GPS speed signal.
-// This detects speed oscillations, NOT following distance or tailgating.
-vector<SpeedDipEvent> detectHighSpeedDips(
-    const vector<GpsSpeedReading>& gps,
-    double minimumSpeedKmh = 50.0,
-    double minimumChangeKmh = 6.0,
-    double maximumPhaseSeconds = 20.0)
+// CHANGE 3: Compare GPS speed changes with mean acceleration in matching time intervals.
+struct AxisCalibration {
+    int selectedAxis = -1;    // 0 = X, 1 = Y, 2 = Z; -1 = inconclusive
+    int sign = 0;            // +1 = same direction, -1 = reverse the axis
+    double correlation[3] = { 0.0, 0.0, 0.0 };
+    int intervalsUsed = 0;
+};
+
+AxisCalibration calibrateLongitudinalAxis(
+    const vector<AccelXYZ>& accel,
+    const vector<GpsSpeedReading>& gps)
 {
-    vector<SpeedDipEvent> dips;
-    if (gps.size() < 3) return dips;
+    AxisCalibration result;
+    if (accel.empty() || gps.size() < 2)
+        return result;
 
-    vector<double> speed = smoothGpsSpeed(gps);
-    size_t peakIndex = 0;
-    size_t troughIndex = 0;
-    bool tracking = false;
-    bool waitingForRecovery = false;
+    double sumGps = 0.0, sumGpsSquared = 0.0;
+    double sumAxis[3] = { 0, 0, 0 };
+    double sumAxisSquared[3] = { 0, 0, 0 };
+    double sumCross[3] = { 0, 0, 0 };
+    size_t accelIndex = 0;
 
-    for (size_t i = 0; i < gps.size(); ++i) {
-        bool gpsGap = i > 0 && gps[i].time - gps[i - 1].time > 3.0;
-
-        // Discard incomplete cycles across missing GPS data or low speed.
-        if (gpsGap || speed[i] < minimumSpeedKmh) {
-            tracking = false;
-            waitingForRecovery = false;
-        }
-
-        if (speed[i] < minimumSpeedKmh) continue;
-
-        if (!tracking) {
-            peakIndex = i;
-            tracking = true;
+    for (size_t i = 1; i < gps.size(); ++i) {
+        double startTime = gps[i - 1].time;
+        double endTime = gps[i].time;
+        double dt = endTime - startTime;
+        if (dt <= 0 || dt > 3.0)
             continue;
+
+        // GPS velocity is in km/h here; divide by 3.6 to get m/s.
+        double gpsAcceleration =
+            (gps[i].speedKmh - gps[i - 1].speedKmh) / (3.6 * dt);
+
+        while (accelIndex < accel.size() && accel[accelIndex].time <= startTime)
+            ++accelIndex;
+
+        double axisTotal[3] = { 0, 0, 0 };
+        size_t count = 0;
+        size_t j = accelIndex;
+        while (j < accel.size() && accel[j].time <= endTime) {
+            axisTotal[0] += accel[j].x;
+            axisTotal[1] += accel[j].y;
+            axisTotal[2] += accel[j].z;
+            ++count;
+            ++j;
         }
+        accelIndex = j;
 
-        if (!waitingForRecovery) {
-            if (speed[i] >= speed[peakIndex]) {
-                peakIndex = i;
-            }
-            else if (speed[peakIndex] - speed[i] >= minimumChangeKmh) {
-                double dropDuration = gps[i].time - gps[peakIndex].time;
-                if (dropDuration <= maximumPhaseSeconds) {
-                    troughIndex = i;
-                    waitingForRecovery = true;
-                }
-                else {
-                    peakIndex = i;
-                }
-            }
-        }
-        else {
-            if (speed[i] < speed[troughIndex]) {
-                troughIndex = i;
-            }
+        // Ignore GPS changes that are too small compared with GPS noise.
+        if (count < 5 || fabs(gpsAcceleration) < 0.10)
+            continue;
 
-            double dropDuration = gps[troughIndex].time - gps[peakIndex].time;
-            double recoveryDuration = gps[i].time - gps[troughIndex].time;
-
-            if (dropDuration > maximumPhaseSeconds ||
-                recoveryDuration > maximumPhaseSeconds) {
-                // The change was too gradual for this detector.
-                peakIndex = i;
-                waitingForRecovery = false;
-            }
-            else if (speed[i] - speed[troughIndex] >= minimumChangeKmh) {
-                dips.push_back({
-                    gps[peakIndex].time,
-                    gps[troughIndex].time,
-                    gps[i].time,
-                    speed[peakIndex] - speed[troughIndex],
-                    speed[i] - speed[troughIndex]
-                });
-                peakIndex = i;
-                waitingForRecovery = false;
-            }
+        ++result.intervalsUsed;
+        sumGps += gpsAcceleration;
+        sumGpsSquared += gpsAcceleration * gpsAcceleration;
+        for (int axis = 0; axis < 3; ++axis) {
+            double meanAxis = axisTotal[axis] / static_cast<double>(count);
+            sumAxis[axis] += meanAxis;
+            sumAxisSquared[axis] += meanAxis * meanAxis;
+            sumCross[axis] += gpsAcceleration * meanAxis;
         }
     }
 
-    return dips;
-}
+    // Pearson correlation needs several informative intervals.
+    const double n = static_cast<double>(result.intervalsUsed);
+    if (result.intervalsUsed < 15)
+        return result;
 
-// A cluster begins when at least two completed dips occur within 60 seconds.
-// Overlapping windows are counted as one cluster.
-int countHighSpeedOscillationClusters(
-    const vector<SpeedDipEvent>& dips,
-    double windowSeconds = 60.0,
-    int minimumDips = 2)
-{
-    if (minimumDips < 2) return 0;
+    double gpsVariance = n * sumGpsSquared - sumGps * sumGps;
+    if (gpsVariance <= 0)
+        return result;
 
-    size_t windowStart = 0;
-    int clusters = 0;
-    bool inCluster = false;
-
-    for (size_t i = 0; i < dips.size(); ++i) {
-        while (windowStart < i &&
-            dips[i].recoveryTime - dips[windowStart].recoveryTime > windowSeconds) {
-            ++windowStart;
+    double bestAbsoluteCorrelation = 0.0;
+    for (int axis = 0; axis < 3; ++axis) {
+        double axisVariance = n * sumAxisSquared[axis] - sumAxis[axis] * sumAxis[axis];
+        if (axisVariance <= 0)
+            continue;
+        result.correlation[axis] =
+            (n * sumCross[axis] - sumGps * sumAxis[axis]) /
+            sqrt(gpsVariance * axisVariance);
+        double strength = fabs(result.correlation[axis]);
+        if (strength > bestAbsoluteCorrelation) {
+            bestAbsoluteCorrelation = strength;
+            result.selectedAxis = axis;
+            result.sign = result.correlation[axis] >= 0 ? 1 : -1;
         }
-
-        bool repeated = (i - windowStart + 1) >= static_cast<size_t>(minimumDips);
-        if (repeated && !inCluster) ++clusters;
-        inCluster = repeated;
     }
 
-    return clusters;
+    // Avoid selecting an axis when there is weak evidence of alignment.
+    if (bestAbsoluteCorrelation < 0.25) {
+        result.selectedAxis = -1;
+        result.sign = 0;
+    }
+    return result;
 }
 
-void analyzeHighSpeedOscillations(const string& locationFile) {
-    int skipped = 0;
-    vector<GpsSpeedReading> gps = loadGpsSpeed(locationFile, skipped);
-    vector<SpeedDipEvent> dips = detectHighSpeedDips(gps);
+void printAxisCalibration(const string& accelerationFile, const string& gpsFile) {
+    int skippedAccel = 0, skippedGps = 0;
+    vector<AccelXYZ> accel = loadAccelerationXYZ(accelerationFile, skippedAccel);
+    vector<GpsSpeedReading> gps = loadGpsSpeed(gpsFile, skippedGps);
+    AxisCalibration calibration = calibrateLongitudinalAxis(accel, gps);
 
-    cout << "\n--- High-Speed Oscillation Analysis: " << locationFile << " ---\n";
-    cout << "Valid GPS readings: " << gps.size() << "\n";
-    int clusters = countHighSpeedOscillationClusters(dips);
-    cout << "High-speed drops followed by recovery: " << dips.size() << "\n";
-    cout << "Repeated oscillation clusters (2+ dips in 60 s): "
-         << clusters << "\n";
+    cout << "\n--- GPS-based axis calibration: " << accelerationFile << " ---\n";
+    cout << "Acceleration samples: " << accel.size()
+         << "; skipped: " << skippedAccel << "\n";
+    cout << "GPS samples: " << gps.size() << "; skipped: " << skippedGps << "\n";
+    cout << "GPS intervals compared: " << calibration.intervalsUsed << "\n";
+    cout << "Correlations: X=" << calibration.correlation[0]
+         << " Y=" << calibration.correlation[1]
+         << " Z=" << calibration.correlation[2] << "\n";
 
-    for (size_t i = 0; i < dips.size(); ++i) {
-        cout << "Dip " << i + 1 << ": " << dips[i].peakTime
-             << " -> " << dips[i].troughTime
-             << " -> " << dips[i].recoveryTime
-             << " s; drop " << dips[i].speedDropKmh
-             << " km/h; recovery " << dips[i].speedRecoveryKmh
-             << " km/h\n";
-    }
-
-    if (clusters > 0) {
-        cout << "Interpretation: repeated higher-speed speed fluctuations "
-             << "found. This does NOT prove tailgating.\n";
-    }
-    else {
-        cout << "Interpretation: no repeated higher-speed oscillation "
-             << "cluster found.\n";
+    if (calibration.selectedAxis == -1) {
+        cout << "Longitudinal axis: inconclusive\n";
+    } else {
+        const char* axisNames[] = { "X", "Y", "Z" };
+        cout << "Candidate longitudinal axis: "
+             << (calibration.sign < 0 ? "-" : "+")
+             << axisNames[calibration.selectedAxis] << "\n";
     }
 }
 
-// Synthetic tests are independent of real scenario labels.
-bool runHighSpeedOscillationTests() {
-    int passed = 0;
-    int total = 0;
+// CHANGE 4: Small synthetic checks for the new calibration function.
+bool runAxisCalibrationTests() {
+    vector<GpsSpeedReading> gps = { {0.0, 60.0} };
+    vector<AccelXYZ> accel;
+    double speedMs = 60.0 / 3.6;
 
-    auto check = [&](bool works, const char* name) {
-        ++total;
-        if (works) ++passed;
-        cout << (works ? "PASS: " : "FAIL: ") << name << "\n";
-    };
+    for (int second = 1; second <= 50; ++second) {
+        double knownAcceleration = ((second % 7) - 3) * 0.22;
+        speedMs += knownAcceleration;
+        gps.push_back({ static_cast<double>(second), speedMs * 3.6 });
+        for (int j = 1; j <= 10; ++j) {
+            double t = second - 1 + j * 0.1;
+            accel.push_back({ t,
+                -knownAcceleration + 0.02 * sin(second), // X points backward.
+                0.5 * sin(second * 2.0),
+                0.2 * knownAcceleration + 0.3 * cos(second) });
+        }
+    }
 
-    vector<GpsSpeedReading> steady;
-    for (int i = 0; i <= 20; ++i)
-        steady.push_back({ static_cast<double>(i), 75.0 });
-    check(detectHighSpeedDips(steady).empty(), "Steady highway speed");
+    AxisCalibration known = calibrateLongitudinalAxis(accel, gps);
+    bool directionPass = known.selectedAxis == 0 && known.sign == -1;
+    cout << (directionPass ? "PASS" : "FAIL")
+         << ": Known negative X-axis calibration\n";
 
-    vector<GpsSpeedReading> traffic = {
-        {0, 0}, {1, 12}, {2, 16}, {3, 7}, {4, 1},
-        {5, 9}, {6, 17}, {7, 6}, {8, 0}, {9, 14}
-    };
-    check(detectHighSpeedDips(traffic).empty(), "Stop-and-go is not high-speed");
+    vector<GpsSpeedReading> insufficient = { {0.0, 50.0}, {1.0, 52.0} };
+    AxisCalibration missing = calibrateLongitudinalAxis(accel, insufficient);
+    bool insufficientPass = missing.selectedAxis == -1;
+    cout << (insufficientPass ? "PASS" : "FAIL")
+         << ": Insufficient GPS data gives no calibration\n";
 
-    vector<GpsSpeedReading> repeated = {
-        {0, 76}, {1, 76}, {2, 75}, {3, 70}, {4, 65},
-        {5, 65}, {6, 69}, {7, 74}, {8, 76}, {9, 76},
-        {10, 75}, {11, 70}, {12, 64}, {13, 64},
-        {14, 69}, {15, 75}, {16, 76}, {17, 76}
-    };
-    vector<SpeedDipEvent> repeatedDips = detectHighSpeedDips(repeated);
-    check(repeatedDips.size() == 2, "Two highway speed dips and recoveries");
-    check(countHighSpeedOscillationClusters(repeatedDips) == 1,
-          "Two dips make one repeated oscillation cluster");
-
-    vector<GpsSpeedReading> smallChange = {
-        {0, 75}, {1, 74}, {2, 73}, {3, 74}, {4, 75}
-    };
-    check(detectHighSpeedDips(smallChange).empty(), "Small GPS variations ignored");
-
-    vector<GpsSpeedReading> withGap = {
-        {0, 76}, {1, 76}, {2, 69}, {3, 66},
-        {12, 65}, {13, 71}, {14, 76}
-    };
-    check(detectHighSpeedDips(withGap).empty(), "GPS gap breaks incomplete cycle");
-
-    cout << "High-speed detector tests: " << passed << "/"
-         << total << " passed\n";
-    return passed == total;
+    return directionPass && insufficientPass;
 }
-
 
 int main() {
     double standard = SafeThreshold("test_motion_data.csv");
@@ -872,36 +845,23 @@ int main() {
 
     analyzeGpsContext("recordings/mixed/Location.csv");
 
-    cout << "\n=== HIGH-SPEED OSCILLATION DETECTION ===\n";
-    analyzeHighSpeedOscillations("recordings/traffic/Location.csv");
-    analyzeHighSpeedOscillations("recordings/highway/Location.csv");
-    analyzeHighSpeedOscillations("recordings/mixed/Location.csv");
 
-    cout << "\n=== HIGH-SPEED DETECTOR TESTS ===\n";
-    if (!runHighSpeedOscillationTests()) {
+
+
+    cout << "\n=== GPS-BASED AXIS CALIBRATION ===\n";
+    printAxisCalibration(
+        "recordings/traffic/Linear Accelerometer.csv",
+        "recordings/traffic/Location.csv");
+    printAxisCalibration(
+        "recordings/highway/Linear Accelerometer.csv",
+        "recordings/highway/Location.csv");
+    printAxisCalibration(
+        "recordings/mixed/Linear Accelerometer.csv",
+        "recordings/mixed/Location.csv");
+
+    cout << "\n=== AXIS CALIBRATION TESTS ===\n";
+    if (!runAxisCalibrationTests())
         return 1;
-    }
-
-    cout << "\n=== HIGH-SPEED OSCILLATION DETECTION ===\n";
-
-    analyzeHighSpeedOscillations(
-        "recordings/traffic/Location.csv"
-    );
-
-    analyzeHighSpeedOscillations(
-        "recordings/highway/Location.csv"
-    );
-
-    analyzeHighSpeedOscillations(
-        "recordings/mixed/Location.csv"
-    );
-
-    cout << "\n=== HIGH-SPEED DETECTOR TESTS ===\n";
-
-    if (!runHighSpeedOscillationTests()) {
-        return 1;
-    }
-
 
     return 0;
 }
