@@ -1,6 +1,8 @@
 #include "DrivingAnalysis.h"
 #include <cmath>
 #include <iostream>
+#include <utility>
+#include <vector>
 
 using namespace std;
 
@@ -250,6 +252,69 @@ bool runWindowWarningTests() {
     return passed == 9;
 }
 
+bool runManeuverGroupingTests() {
+    int passed = 0;
+    auto check = [&](bool condition, const char* title) {
+        cout << (condition ? "PASS: " : "FAIL: ") << title << "\n";
+        if (condition) ++passed;
+    };
+    const double threshold = 6.0;
+
+    // Builds a 100 Hz signal of quiet readings with given above-threshold times.
+    auto makeSignal = [](double duration, vector<pair<double, double>> peaks) {
+        vector<MagnitudeSample> samples;
+        for (int i = 0; i <= static_cast<int>(duration * 100); ++i) {
+            double t = i / 100.0;
+            double value = 1.0;
+            for (const auto& p : peaks)
+                if (fabs(p.first - t) < 0.001) value = p.second;
+            samples.push_back({t, value});
+        }
+        return samples;
+    };
+
+    check(groupExceedances(makeSignal(5.0, {}), threshold).empty(),
+          "No readings above threshold = no maneuvers");
+
+    check(groupExceedances(makeSignal(5.0, {{2.0, 6.0}}), threshold).empty(),
+          "Reading equal to the threshold is not counted");
+
+    auto single = groupExceedances(makeSignal(5.0, {{2.0, 9.0}}), threshold);
+    check(single.size() == 1 && single[0].readings == 1 &&
+          single[0].startTime == single[0].endTime,
+          "Single reading = one maneuver with one reading");
+
+    auto close = groupExceedances(
+        makeSignal(5.0, {{1.0, 7.0}, {1.01, 12.0}, {1.6, 8.0}}), threshold);
+    check(close.size() == 1 && close[0].readings == 3 &&
+          fabs(close[0].startTime - 1.0) < 1e-9 &&
+          fabs(close[0].endTime - 1.6) < 1e-9 &&
+          fabs(close[0].peakMagnitude - 12.0) < 1e-9 &&
+          fabs(close[0].peakTime - 1.01) < 1e-9,
+          "Readings within 1 s are grouped, with correct start/end/peak");
+
+    auto apart = groupExceedances(
+        makeSignal(8.0, {{1.0, 7.0}, {4.0, 7.0}}), threshold);
+    check(apart.size() == 2,
+          "Readings 3 s apart are separate maneuvers");
+
+    auto widerGap = groupExceedances(
+        makeSignal(8.0, {{1.0, 7.0}, {4.0, 7.0}}), threshold, 5.0);
+    check(widerGap.size() == 1 && widerGap[0].readings == 2,
+          "A larger grouping gap merges them");
+
+    // 0.5 s of missing samples between two readings that are 0.6 s apart.
+    vector<MagnitudeSample> dropout = {
+        {0.00, 1.0}, {0.10, 7.0}, {0.20, 1.0},
+        {0.70, 1.0}, {0.80, 7.0}, {0.90, 1.0}
+    };
+    check(groupExceedances(dropout, threshold).size() == 2,
+          "Maneuvers are not joined across a recording gap");
+
+    cout << "Maneuver grouping tests: " << passed << "/7 passed\n";
+    return passed == 7;
+}
+
 int main() {
     cout << "=== MOTION EVENT TESTS ===\n";
     bool motionPassed = runDetectorTests();
@@ -263,8 +328,12 @@ int main() {
     cout << "\n=== GPS + TRAFFIC WINDOW TESTS ===\n";
     bool windowPassed = runWindowWarningTests();
 
-    if (motionPassed && calibrationPassed && switchPassed && windowPassed) {
-        cout << "\nAll 20 synthetic unit tests passed.\n";
+    cout << "\n=== AGGRESSIVE MANEUVER GROUPING TESTS ===\n";
+    bool groupingPassed = runManeuverGroupingTests();
+
+    if (motionPassed && calibrationPassed && switchPassed && windowPassed &&
+        groupingPassed) {
+        cout << "\nAll 27 synthetic unit tests passed.\n";
         return 0;
     }
 

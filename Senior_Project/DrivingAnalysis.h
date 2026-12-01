@@ -40,9 +40,32 @@ struct AxisCalibration {
     int intervalsUsed = 0;
 };
 
+// One timestamped reading of total (3D) acceleration magnitude.
+struct MagnitudeSample {
+    double time;
+    double magnitude;
+};
+
+// Consecutive above-threshold readings that belong to the same maneuver.
+struct AggressiveManeuver {
+    double startTime = 0.0;   // time of the first reading above the threshold
+    double endTime = 0.0;     // time of the last reading above the threshold
+    double peakTime = 0.0;
+    double peakMagnitude = 0.0;
+    int readings = 0;         // number of above-threshold readings grouped here
+};
+
 // Baseline calculations and real-recording analysis.
 double SafeThreshold(const std::string testFile);
-void evaluateDrivingData(const std::string rawFile, double threshold);
+void evaluateDrivingData(const std::string rawFile, double threshold,
+                         double maxMergeGap = 1.0);
+std::vector<MagnitudeSample> loadMagnitudeSamples(
+    const std::string& fileName, int& skipped);
+std::vector<AggressiveManeuver> groupExceedances(
+    const std::vector<MagnitudeSample>& samples,
+    double threshold,
+    double maxMergeGap = 1.0,
+    double maximumSampleGap = 0.2);
 void inspectAccelerationAxes(const std::string& rawFile);
 
 // Reusable algorithms tested using synthetic inputs.

@@ -6,6 +6,7 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <iomanip>
 
 using namespace std;
 // Convert a string to a double, returning 0.0 for invalid input.
@@ -53,38 +54,6 @@ double SafeThreshold(const string testFile) {
     }
     return maxAccel;
 }
-// Count acceleration measurements exceeding the reference threshold.
-void evaluateDrivingData(const string rawFile, double threshold) {
-    ifstream file(rawFile);
-    if (!file.is_open()) {
-        cerr << "Cannot open acceleration file: " << rawFile << "\n";
-        return;
-    }
-    string line, val;
-    double absolute_accel;
-    int total = 0, aggressive = 0;
-
-    getline(file, line);
-
-    while (getline(file, line)) {
-        stringstream ss(line);
-        for (int i = 0; i < 4; i++) {
-            getline(ss, val, ',');
-        }
-
-        getline(ss, val, ',');
-        absolute_accel = safe_stod(val);
-
-        if (absolute_accel > threshold) {
-            aggressive++;
-        }
-        total++;
-    }
-
-    cout << "Total records processed: " << total << "\n";
-    cout << "Readings above threshold: " << aggressive << "\n";
-}
-
 // Inspect the acceleration axes to determine the range of values.
 void inspectAccelerationAxes(const string& rawFile) {
     ifstream file(rawFile);
@@ -335,6 +304,160 @@ vector<AccelXYZ> loadAccelerationXYZ(const string& fileName, int& skipped) {
         samples.push_back({ values[0], values[1], values[2], values[3] });
     }
     return samples;
+}
+
+// Load time (column 0) and absolute acceleration (column 4) from a phyphox
+// "Raw Data.csv" export. Invalid or out-of-order rows are skipped and counted.
+vector<MagnitudeSample> loadMagnitudeSamples(const string& fileName, int& skipped) {
+    vector<MagnitudeSample> samples;
+    skipped = 0;
+    ifstream file(fileName);
+    if (!file.is_open()) {
+        cerr << "Cannot open acceleration file: " << fileName << "\n";
+        return samples;
+    }
+
+    string line;
+    getline(file, line);  // Skip CSV header.
+    while (getline(file, line)) {
+        stringstream ss(line);
+        string fields[5];
+        bool complete = true;
+        for (int i = 0; i < 5; ++i) {
+            if (!getline(ss, fields[i], ',')) {
+                complete = false;
+                break;
+            }
+        }
+
+        double time = 0.0, magnitude = 0.0;
+        if (!complete ||
+            !parseGpsNumber(fields[0], time) ||
+            !parseGpsNumber(fields[4], magnitude) ||
+            magnitude < 0.0 ||
+            (!samples.empty() && time <= samples.back().time)) {
+            ++skipped;
+            continue;
+        }
+        samples.push_back({ time, magnitude });
+    }
+    return samples;
+}
+
+// Group readings above the threshold into maneuvers.
+// A reading joins the current maneuver if it comes within maxMergeGap seconds
+// of that maneuver's last above-threshold reading. A gap between two
+// consecutive samples larger than maximumSampleGap means data is missing,
+// so the current maneuver is closed and never joined across the gap.
+// Single pass over the samples: O(N) time.
+vector<AggressiveManeuver> groupExceedances(
+    const vector<MagnitudeSample>& samples,
+    double threshold, double maxMergeGap, double maximumSampleGap)
+{
+    vector<AggressiveManeuver> maneuvers;
+    bool open = false;
+    AggressiveManeuver current;
+
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const MagnitudeSample& s = samples[i];
+
+        // Recording dropout: close the open maneuver.
+        if (open && i > 0 &&
+            s.time - samples[i - 1].time > maximumSampleGap) {
+            maneuvers.push_back(current);
+            open = false;
+        }
+
+        if (s.magnitude <= threshold)
+            continue;
+
+        if (open && s.time - current.endTime <= maxMergeGap) {
+            // Same maneuver: extend it.
+            current.endTime = s.time;
+            ++current.readings;
+            if (s.magnitude > current.peakMagnitude) {
+                current.peakMagnitude = s.magnitude;
+                current.peakTime = s.time;
+            }
+        }
+        else {
+            // Too far from the previous reading: start a new maneuver.
+            if (open)
+                maneuvers.push_back(current);
+            current = { s.time, s.time, s.time, s.magnitude, 1 };
+            open = true;
+        }
+    }
+
+    if (open)
+        maneuvers.push_back(current);
+    return maneuvers;
+}
+
+// Report readings above the reference threshold, grouped into maneuvers by time.
+void evaluateDrivingData(const string rawFile, double threshold, double maxMergeGap) {
+    int skipped = 0;
+    vector<MagnitudeSample> samples = loadMagnitudeSamples(rawFile, skipped);
+    if (samples.empty())
+        return;
+
+    int aboveThreshold = 0;
+    for (const MagnitudeSample& s : samples)
+        if (s.magnitude > threshold)
+            ++aboveThreshold;
+
+    vector<AggressiveManeuver> maneuvers =
+        groupExceedances(samples, threshold, maxMergeGap);
+
+    int singleReadings = 0;
+    for (const AggressiveManeuver& m : maneuvers)
+        if (m.readings == 1)
+            ++singleReadings;
+
+    cout << "Total records processed: " << samples.size()
+         << " (skipped: " << skipped << ")\n";
+    cout << "Readings above threshold: " << aboveThreshold << "\n";
+    cout << "Grouped into maneuvers (readings <= " << maxMergeGap
+         << " s apart): " << maneuvers.size()
+         << " (" << singleReadings << " consist of a single reading)\n";
+
+    // Show how the maneuver count depends on the chosen grouping gap.
+    cout << "Grouping gap sensitivity:";
+    const double gaps[] = { 0.25, 0.5, 1.0, 2.0, 3.0 };
+    for (double gap : gaps)
+        cout << "  " << gap << " s -> "
+             << groupExceedances(samples, threshold, gap).size();
+    cout << "\n";
+
+    if (maneuvers.empty())
+        return;
+
+    // Maneuvers near the start or end may be the phone being handled.
+    const double edgeSeconds = 8.0;
+    const double firstTime = samples.front().time;
+    const double lastTime = samples.back().time;
+    bool anyEdge = false;
+
+    cout << "\n  #   Start (s)    End (s)  Duration (s)  Readings  Peak (m/s^2)\n";
+    for (size_t i = 0; i < maneuvers.size(); ++i) {
+        const AggressiveManeuver& m = maneuvers[i];
+        bool nearEdge = m.startTime - firstTime < edgeSeconds ||
+                        lastTime - m.endTime < edgeSeconds;
+        anyEdge = anyEdge || nearEdge;
+        cout << fixed << setprecision(2)
+             << setw(3) << (i + 1)
+             << setw(12) << m.startTime
+             << setw(11) << m.endTime
+             << setw(14) << (m.endTime - m.startTime)
+             << setw(10) << m.readings
+             << setw(14) << m.peakMagnitude
+             << (nearEdge ? "  *" : "") << "\n";
+    }
+    cout.unsetf(ios::floatfield);
+    cout << setprecision(6);
+    if (anyEdge)
+        cout << "  * within " << edgeSeconds
+             << " s of the recording start/end; may be phone handling.\n";
 }
 
 // Compare GPS speed changes with mean acceleration in matching time intervals.
