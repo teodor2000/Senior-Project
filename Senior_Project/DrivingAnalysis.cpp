@@ -7,6 +7,7 @@
 #include <cmath>
 #include <algorithm>
 #include <iomanip>
+#include <filesystem>
 
 using namespace std;
 // Convert a string to a double, returning 0.0 for invalid input.
@@ -330,6 +331,31 @@ vector<AggressiveManeuver> groupExceedances(
     return maneuvers;
 }
 
+// ---------------------------------------------------------------------------
+// CSV results for Visualization.py, so the plots show exactly what was detected.
+static const string resultsFolder = "results";
+
+static ofstream openResultFile(const string& name) {
+    filesystem::create_directories(resultsFolder);
+    ofstream file(resultsFolder + "/" + name);
+    if (!file.is_open())
+        cerr << "Cannot write " << resultsFolder << "/" << name << "\n";
+    file << fixed << setprecision(3);
+    return file;
+}
+
+static void exportManeuvers(const string& name,
+                            const vector<AggressiveManeuver>& maneuvers,
+                            double threshold, bool labelled) {
+    ofstream file = openResultFile(name + "_maneuvers.csv");
+    file << "start_s,end_s,peak_time_s,peak_m_s2,readings,forward_m_s2,type,threshold_m_s2\n";
+    for (const AggressiveManeuver& m : maneuvers)
+        file << m.startTime << "," << m.endTime << "," << m.peakTime << ","
+             << m.peakMagnitude << "," << m.readings << "," << m.peakLongitudinal << ","
+             << (labelled ? maneuverDirection(m) : "UNLABELLED") << ","
+             << threshold << "\n";
+}
+
 // Prints the summary and table shared by both aggressive-driving reports.
 static void printManeuverReport(const vector<MagnitudeSample>& samples, int skipped,
                                 double threshold, double maxMergeGap,
@@ -396,7 +422,8 @@ static void printManeuverReport(const vector<MagnitudeSample>& samples, int skip
 
 
 // Report readings above the reference threshold, grouped into maneuvers by time.
-void evaluateDrivingData(const string rawFile, double threshold, double maxMergeGap) {
+void evaluateDrivingData(const string rawFile, double threshold,
+                         const string& resultName, double maxMergeGap) {
     MagnitudeReader reader;
     if (!reader.read(rawFile) || reader.samples.empty())
         return;
@@ -404,6 +431,8 @@ void evaluateDrivingData(const string rawFile, double threshold, double maxMerge
         groupExceedances(reader.samples, threshold, maxMergeGap);
     printManeuverReport(reader.samples, reader.skippedRows(), threshold,
                         maxMergeGap, maneuvers, false);
+    if (!resultName.empty())
+        exportManeuvers(resultName, maneuvers, threshold, false);
 }
 
 // Stores the signed forward acceleration at each maneuver's peak reading,
@@ -467,6 +496,7 @@ void evaluateGpsRecording(const string& label, const string& folder,
     labelManeuvers(maneuvers, accel, axis);
     printManeuverReport(samples, accelReader.skippedRows(), threshold,
                         maxMergeGap, maneuvers, axis.selectedAxis >= 0);
+    exportManeuvers(folder, maneuvers, threshold, axis.selectedAxis >= 0);
 }
 
 // Compare GPS speed changes with mean acceleration in matching time intervals.
@@ -620,17 +650,22 @@ vector<MotionEvent> detectContinuousEvents(
 }
 
 // Counts consecutive braking -> acceleration changes with short neutral gaps.
+// True if 'next' is acceleration starting within maximumGapSeconds after braking 'previous'.
+bool isRapidBrakeAccelSwitch(const MotionEvent& previous, const MotionEvent& next,
+                             double maximumGapSeconds) {
+    double gap = next.startTime - previous.endTime;
+    return previous.type == MotionType::Braking &&
+           next.type == MotionType::Accelerating &&
+           gap >= 0.0 && gap <= maximumGapSeconds;
+}
+
 int countRapidBrakeAccelSwitches(
     const vector<MotionEvent>& events, double maximumGapSeconds)
 {
     int switches = 0;
-    for (size_t i = 1; i < events.size(); ++i) {
-        double gap = events[i].startTime - events[i - 1].endTime;
-        if (events[i - 1].type == MotionType::Braking &&
-            events[i].type == MotionType::Accelerating &&
-            gap >= 0.0 && gap <= maximumGapSeconds)
+    for (size_t i = 1; i < events.size(); ++i)
+        if (isRapidBrakeAccelSwitch(events[i - 1], events[i], maximumGapSeconds))
             ++switches;
-    }
     return switches;
 }
 
@@ -737,6 +772,7 @@ bool isPossibleTailgatingWindow(
 Scenario TailgatingAnalyzer::analyzeRecording(const string& label, const string& folder) {
     Scenario result;
     result.label = label;
+    result.folder = folder;
     if (!accelReader.read("recordings/" + folder + "/Linear Accelerometer.csv") ||
         !gpsReader.read("recordings/" + folder + "/Location.csv"))
         return result;
@@ -752,8 +788,36 @@ Scenario TailgatingAnalyzer::analyzeRecording(const string& label, const string&
     result.events = static_cast<int>(events.size());
     result.switches = countRapidBrakeAccelSwitches(events);
     result.windows = buildSwitchWindows(events, gps);
+    result.motionEvents = events;
     result.ready = !result.windows.empty();
     return result;
+}
+
+// Writes <folder>_windows.csv and <folder>_events.csv for Visualization.py.
+void TailgatingAnalyzer::exportScenario(const Scenario& scenario,
+                                        const TrafficSwitchReference& rule) const {
+    if (!scenario.ready)
+        return;
+
+    ofstream windows = openResultFile(scenario.folder + "_windows.csv");
+    windows << "start_s,end_s,rapid_switches,gps_readings,mean_speed_kmh,"
+               "sustained_high_speed,warning,required_switches\n";
+    for (const SwitchWindow& w : scenario.windows)
+        windows << w.startTime << "," << w.endTime << "," << w.rapidSwitches << ","
+                << w.gpsReadings << "," << w.meanSpeedKmh << ","
+                << (w.sustainedHighSpeed ? 1 : 0) << ","
+                << (isPossibleTailgatingWindow(w, rule) ? 1 : 0) << ","
+                << (rule.usable ? rule.requiredSwitches : 0) << "\n";
+
+    ofstream events = openResultFile(scenario.folder + "_events.csv");
+    events << "type,start_s,end_s,rapid_switch\n";
+    const vector<MotionEvent>& list = scenario.motionEvents;
+    for (size_t i = 0; i < list.size(); ++i) {
+        bool rapid = i > 0 && isRapidBrakeAccelSwitch(list[i - 1], list[i]);
+        events << (list[i].type == MotionType::Braking ? "BRAKING" : "ACCELERATION")
+               << "," << list[i].startTime << "," << list[i].endTime << ","
+               << (rapid ? 1 : 0) << "\n";
+    }
 }
 
 void TailgatingAnalyzer::printScenario(const Scenario& scenario,
@@ -822,6 +886,8 @@ void TailgatingAnalyzer::run() {
     printScenario(additional, rule);
     printScenario(simulated, rule);
     printScenario(mixed, rule);
+    for (const Scenario* scenario : { &traffic, &additional, &simulated, &mixed })
+        exportScenario(*scenario, rule);
     cout << "\nWarnings indicate switching patterns at speed, not measured "
             "following distance or confirmed tailgating.\n";
 }

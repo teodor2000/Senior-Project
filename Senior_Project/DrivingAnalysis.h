@@ -58,7 +58,9 @@ struct AggressiveManeuver {
 
 // Baseline calculations and real-recording analysis.
 double SafeThreshold(const std::string testFile);
+// resultName: if not empty, maneuvers are also written to results/<resultName>_maneuvers.csv.
 void evaluateDrivingData(const std::string rawFile, double threshold,
+                         const std::string& resultName = "",
                          double maxMergeGap = 1.0);
 void evaluateGpsRecording(const std::string& label, const std::string& folder,
                           double threshold, double maxMergeGap = 1.0);
@@ -92,6 +94,8 @@ std::vector<MotionEvent> detectContinuousEvents(
     double threshold = 0.30,
     double minDuration = 0.30,
     double maximumSampleGap = 0.2);
+bool isRapidBrakeAccelSwitch(const MotionEvent& previous, const MotionEvent& next,
+                             double maximumGapSeconds = 2.0);
 int countRapidBrakeAccelSwitches(
     const std::vector<MotionEvent>& events, double maximumGapSeconds = 2.0);
 
@@ -177,11 +181,13 @@ protected:
 // the same pipeline on every recording.
 struct Scenario {
     std::string label;
+    std::string folder;
     bool ready = false;
     AxisCalibration axis;
     int events = 0;
     int switches = 0;
     std::vector<SwitchWindow> windows;
+    std::vector<MotionEvent> motionEvents;
 };
 
 class TailgatingAnalyzer {
@@ -191,6 +197,8 @@ public:
     Scenario analyzeRecording(const std::string& label, const std::string& folder);
     void printScenario(const Scenario& scenario,
                        const TrafficSwitchReference& rule) const;
+    void exportScenario(const Scenario& scenario,
+                        const TrafficSwitchReference& rule) const;
 
 private:
     AccelerationReader accelReader;
