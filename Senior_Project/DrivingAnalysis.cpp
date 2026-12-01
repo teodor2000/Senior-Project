@@ -206,8 +206,34 @@ int countAccelBrakePairs(
 
 
 
+// ---------------------------------------------------------------------------
+// CSV readers
+
+bool CsvReader::read(const string& fileName) {
+    clear();
+    skipped = 0;
+    ifstream file(fileName);
+    if (!file.is_open()) {
+        cerr << "Cannot open file: " << fileName << "\n";
+        return false;
+    }
+
+    string line;
+    getline(file, line);  // Skip the header.
+    while (getline(file, line)) {
+        vector<string> fields;
+        stringstream ss(line);
+        string field;
+        while (getline(ss, field, ','))
+            fields.push_back(field);
+        if (!parseRow(fields))
+            ++skipped;
+    }
+    return true;
+}
+
 // Converts text to a finite number. Values such as "NaN" are rejected.
-bool parseGpsNumber(const string& text, double& result) {
+bool CsvReader::parseNumber(const string& text, double& result) {
     try {
         size_t charactersRead = 0;
         result = stod(text, &charactersRead);
@@ -219,129 +245,39 @@ bool parseGpsNumber(const string& text, double& result) {
     }
 }
 
-vector<GpsSpeedReading> loadGpsSpeed(const string& fileName, int& skipped) {
-    vector<GpsSpeedReading> readings;
-    skipped = 0;
+bool AccelerationReader::parseRow(const vector<string>& fields) {
+    double v[4];
+    if (fields.size() < 4)
+        return false;
+    for (int i = 0; i < 4; ++i)
+        if (!parseNumber(fields[i], v[i]))
+            return false;
+    if (!samples.empty() && v[0] <= samples.back().time)
+        return false;
+    samples.push_back({ v[0], v[1], v[2], v[3] });
+    return true;
+}
 
-    ifstream file(fileName);
-    if (!file.is_open()) {
-        cout << "Cannot open GPS file: " << fileName << "\n";
-        return readings;
-    }
-string line;
-getline(file, line);
-
-while (getline(file, line)) {
-    stringstream ss(line);
-    string field;
-    vector<string> columns;
-
-    while (getline(ss, field, ',')) {
-        columns.push_back(field);
-    }
-
-
-    if (columns.size() < 5) {
-        ++skipped;
-        continue;
-    }
-
-    double time = 0.0;
-    double speedMs = 0.0;
-
-    if (!parseGpsNumber(columns[0], time) ||
-        !parseGpsNumber(columns[4], speedMs) ||
+bool GpsReader::parseRow(const vector<string>& fields) {
+    double time = 0.0, speedMs = 0.0;
+    if (fields.size() < 5 ||
+        !parseNumber(fields[0], time) || !parseNumber(fields[4], speedMs) ||
         time < 0.0 || speedMs < 0.0 ||
-        (!readings.empty() && time <= readings.back().time)) {
-        ++skipped;
-        continue;
-    }
-
-    readings.push_back({ time, speedMs * 3.6 }); // m/s -> km/h
+        (!readings.empty() && time <= readings.back().time))
+        return false;
+    readings.push_back({ time, speedMs * 3.6 });  // m/s -> km/h
+    return true;
 }
 
-return readings;
-}
-
-// GPS-only speed oscillation prototype retired after changing project scope.
-// GPS loading and speed-context analysis remain above.
-
-// Load timestamps and all three linear acceleration axes.
-
-vector<AccelXYZ> loadAccelerationXYZ(const string& fileName, int& skipped) {
-    vector<AccelXYZ> samples;
-    skipped = 0;
-    ifstream file(fileName);
-    if (!file.is_open()) {
-        cout << "Cannot open acceleration file: " << fileName << "\n";
-        return samples;
-    }
-
-    string line;
-    getline(file, line);  // Skip CSV header.
-    while (getline(file, line)) {
-        stringstream ss(line);
-        string fields[4];
-        bool complete = true;
-        for (int i = 0; i < 4; ++i) {
-            if (!getline(ss, fields[i], ',')) {
-                complete = false;
-                break;
-            }
-        }
-
-        double values[4] = { 0, 0, 0, 0 };
-        for (int i = 0; complete && i < 4; ++i) {
-            if (!parseGpsNumber(fields[i], values[i]))
-                complete = false;
-        }
-
-        if (!complete ||
-            (!samples.empty() && values[0] <= samples.back().time)) {
-            ++skipped;
-            continue;
-        }
-        samples.push_back({ values[0], values[1], values[2], values[3] });
-    }
-    return samples;
-}
-
-// Load time (column 0) and absolute acceleration (column 4) from a phyphox
-// "Raw Data.csv" export. Invalid or out-of-order rows are skipped and counted.
-vector<MagnitudeSample> loadMagnitudeSamples(const string& fileName, int& skipped) {
-    vector<MagnitudeSample> samples;
-    skipped = 0;
-    ifstream file(fileName);
-    if (!file.is_open()) {
-        cerr << "Cannot open acceleration file: " << fileName << "\n";
-        return samples;
-    }
-
-    string line;
-    getline(file, line);  // Skip CSV header.
-    while (getline(file, line)) {
-        stringstream ss(line);
-        string fields[5];
-        bool complete = true;
-        for (int i = 0; i < 5; ++i) {
-            if (!getline(ss, fields[i], ',')) {
-                complete = false;
-                break;
-            }
-        }
-
-        double time = 0.0, magnitude = 0.0;
-        if (!complete ||
-            !parseGpsNumber(fields[0], time) ||
-            !parseGpsNumber(fields[4], magnitude) ||
-            magnitude < 0.0 ||
-            (!samples.empty() && time <= samples.back().time)) {
-            ++skipped;
-            continue;
-        }
-        samples.push_back({ time, magnitude });
-    }
-    return samples;
+bool MagnitudeReader::parseRow(const vector<string>& fields) {
+    double time = 0.0, magnitude = 0.0;
+    if (fields.size() < 5 ||
+        !parseNumber(fields[0], time) || !parseNumber(fields[4], magnitude) ||
+        magnitude < 0.0 ||
+        (!samples.empty() && time <= samples.back().time))
+        return false;
+    samples.push_back({ time, magnitude });
+    return true;
 }
 
 // Group readings above the threshold into maneuvers.
@@ -396,10 +332,11 @@ vector<AggressiveManeuver> groupExceedances(
 
 // Report readings above the reference threshold, grouped into maneuvers by time.
 void evaluateDrivingData(const string rawFile, double threshold, double maxMergeGap) {
-    int skipped = 0;
-    vector<MagnitudeSample> samples = loadMagnitudeSamples(rawFile, skipped);
-    if (samples.empty())
+    MagnitudeReader reader;
+    if (!reader.read(rawFile) || reader.samples.empty())
         return;
+    const vector<MagnitudeSample>& samples = reader.samples;
+    const int skipped = reader.skippedRows();
 
     int aboveThreshold = 0;
     for (const MagnitudeSample& s : samples)
@@ -722,23 +659,17 @@ bool isPossibleTailgatingWindow(
         window.rapidSwitches >= reference.requiredSwitches;
 }
 
-namespace {
-struct Scenario {
-    string label;
-    bool ready = false;
-    AxisCalibration axis;
-    int events = 0;
-    int switches = 0;
-    vector<SwitchWindow> windows;
-};
+// ---------------------------------------------------------------------------
+// Tailgating analysis
 
-Scenario loadScenario(const string& label, const string& folder) {
+Scenario TailgatingAnalyzer::analyzeRecording(const string& label, const string& folder) {
     Scenario result;
     result.label = label;
-    int skippedAccel = 0, skippedGps = 0;
-    auto accel = loadAccelerationXYZ(
-        "recordings/" + folder + "/Linear Accelerometer.csv", skippedAccel);
-    auto gps = loadGpsSpeed("recordings/" + folder + "/Location.csv", skippedGps);
+    if (!accelReader.read("recordings/" + folder + "/Linear Accelerometer.csv") ||
+        !gpsReader.read("recordings/" + folder + "/Location.csv"))
+        return result;
+    const vector<AccelXYZ>& accel = accelReader.samples;
+    const vector<GpsSpeedReading>& gps = gpsReader.readings;
     if (accel.empty() || gps.size() < 2) return result;
 
     result.axis = calibrateLongitudinalAxis(accel, gps);
@@ -753,7 +684,8 @@ Scenario loadScenario(const string& label, const string& folder) {
     return result;
 }
 
-void printScenario(const Scenario& scenario, const TrafficSwitchReference& rule) {
+void TailgatingAnalyzer::printScenario(const Scenario& scenario,
+                                       const TrafficSwitchReference& rule) const {
     cout << "\n--- " << scenario.label << " ---\n";
     if (!scenario.ready) {
         cout << "INCONCLUSIVE: missing data or unreliable axis calibration.\n";
@@ -790,13 +722,11 @@ void printScenario(const Scenario& scenario, const TrafficSwitchReference& rule)
              << peak->startTime << "-" << peak->endTime << " s)\n";
     cout << "Warning windows: " << warnings << "\n";
 }
-} // namespace
-
-void analyzeDrivingScenarios() {
-    const Scenario traffic = loadScenario("Original traffic reference", "traffic");
-    const Scenario additional = loadScenario("Additional traffic reference", "traffic_extra");
-    const Scenario simulated = loadScenario("Simulated tailgating reference", "highway");
-    const Scenario mixed = loadScenario("Mixed, unannotated recording", "mixed");
+void TailgatingAnalyzer::run() {
+    const Scenario traffic = analyzeRecording("Original traffic reference", "traffic");
+    const Scenario additional = analyzeRecording("Additional traffic reference", "traffic_extra");
+    const Scenario simulated = analyzeRecording("Simulated tailgating reference", "highway");
+    const Scenario mixed = analyzeRecording("Mixed, unannotated recording", "mixed");
 
     TrafficSwitchReference rule;
     if (traffic.ready && additional.ready && simulated.ready)

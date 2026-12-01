@@ -1,5 +1,7 @@
 #include "DrivingAnalysis.h"
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <utility>
 #include <vector>
@@ -315,8 +317,60 @@ bool runManeuverGroupingTests() {
     return passed == 7;
 }
 
+bool runReaderTests() {
+    int passed = 0;
+    auto check = [&](bool condition, const char* title) {
+        cout << (condition ? "PASS: " : "FAIL: ") << title << "\n";
+        if (condition) ++passed;
+    };
+
+    AccelerationReader missing;
+    check(!missing.read("this_file_does_not_exist.csv"),
+          "Missing file is reported as unreadable");
+
+    const string accelFile = "test_reader_accel.csv";
+    {
+        ofstream file(accelFile);
+        file << "time,x,y,z\n"
+                "0.00,1,2,3\n"
+                "0.05,1,2,3\n"
+                "0.01,1,2,3\n"      // timestamp goes backwards
+                "0.06,abc,2,3\n"    // text instead of a number
+                "0.07,NaN,2,3\n"    // not a finite number
+                "0.08,1,2\n"        // missing column
+                "0.09,4,5,6\n";
+    }
+    AccelerationReader accel;
+    accel.read(accelFile);
+    check(accel.samples.size() == 3 && accel.skippedRows() == 4 &&
+          accel.samples[2].z == 6.0,
+          "Invalid and out-of-order rows are skipped, valid rows kept");
+    remove(accelFile.c_str());
+
+    const string gpsFile = "test_reader_gps.csv";
+    {
+        ofstream file(gpsFile);
+        file << "time,lat,lon,height,speed\n"
+                "0,42,23,400,10\n"
+                "1,42,23,400,-1\n"  // negative speed
+                "2,42,23,400,20\n";
+    }
+    GpsReader gps;
+    gps.read(gpsFile);
+    check(gps.readings.size() == 2 && gps.skippedRows() == 1 &&
+          fabs(gps.readings[0].speedKmh - 36.0) < 1e-9,
+          "GPS speed converted to km/h; negative speed skipped");
+    remove(gpsFile.c_str());
+
+    cout << "CSV reader tests: " << passed << "/3 passed\n";
+    return passed == 3;
+}
+
 int main() {
-    cout << "=== MOTION EVENT TESTS ===\n";
+    cout << "=== CSV READER TESTS ===\n";
+    bool readersPassed = runReaderTests();
+
+    cout << "\n=== MOTION EVENT TESTS ===\n";
     bool motionPassed = runDetectorTests();
 
     cout << "\n=== AXIS CALIBRATION TESTS ===\n";
@@ -331,9 +385,9 @@ int main() {
     cout << "\n=== AGGRESSIVE MANEUVER GROUPING TESTS ===\n";
     bool groupingPassed = runManeuverGroupingTests();
 
-    if (motionPassed && calibrationPassed && switchPassed && windowPassed &&
-        groupingPassed) {
-        cout << "\nAll 27 synthetic unit tests passed.\n";
+    if (readersPassed && motionPassed && calibrationPassed && switchPassed &&
+        windowPassed && groupingPassed) {
+        cout << "\nAll 30 unit tests passed.\n";
         return 0;
     }
 

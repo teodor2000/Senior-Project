@@ -14,6 +14,7 @@ int main() {
     inspectAccelerationAxes("raw_data2.csv");
 
     // The same analysis pipeline is applied to both references and the mixed trip.
-    analyzeDrivingScenarios();
+    TailgatingAnalyzer tailgating;
+    tailgating.run();
     return 0;
 }

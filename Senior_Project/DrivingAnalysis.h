@@ -59,8 +59,6 @@ struct AggressiveManeuver {
 double SafeThreshold(const std::string testFile);
 void evaluateDrivingData(const std::string rawFile, double threshold,
                          double maxMergeGap = 1.0);
-std::vector<MagnitudeSample> loadMagnitudeSamples(
-    const std::string& fileName, int& skipped);
 std::vector<AggressiveManeuver> groupExceedances(
     const std::vector<MagnitudeSample>& samples,
     double threshold,
@@ -118,4 +116,75 @@ TrafficSwitchReference deriveTrafficSwitchReference(
     const std::vector<SwitchWindow>& simulatedTailgating);
 bool isPossibleTailgatingWindow(
     const SwitchWindow& window, const TrafficSwitchReference& reference);
-void analyzeDrivingScenarios();
+
+// ---------------------------------------------------------------------------
+// CSV readers (inheritance).
+// CsvReader opens a file, skips the header and splits each row on commas.
+// Each derived class only decides what its columns mean in parseRow().
+// Rows that parseRow() rejects are counted as skipped.
+class CsvReader {
+public:
+    virtual ~CsvReader() = default;
+    bool read(const std::string& fileName);   // false if the file can't be opened
+    int skippedRows() const { return skipped; }
+
+protected:
+    virtual void clear() = 0;                 // forget data from a previous read
+    virtual bool parseRow(const std::vector<std::string>& fields) = 0;
+    static bool parseNumber(const std::string& text, double& result);
+
+private:
+    int skipped = 0;
+};
+
+// phyphox Linear Accelerometer.csv: time, x, y, z.
+class AccelerationReader : public CsvReader {
+public:
+    std::vector<AccelXYZ> samples;
+protected:
+    void clear() override { samples.clear(); }
+    bool parseRow(const std::vector<std::string>& fields) override;
+};
+
+// phyphox Location.csv: column 0 = time, column 4 = speed (m/s), stored in km/h.
+class GpsReader : public CsvReader {
+public:
+    std::vector<GpsSpeedReading> readings;
+protected:
+    void clear() override { readings.clear(); }
+    bool parseRow(const std::vector<std::string>& fields) override;
+};
+
+// phyphox Raw Data.csv: column 0 = time, column 4 = absolute acceleration.
+class MagnitudeReader : public CsvReader {
+public:
+    std::vector<MagnitudeSample> samples;
+protected:
+    void clear() override { samples.clear(); }
+    bool parseRow(const std::vector<std::string>& fields) override;
+};
+
+// ---------------------------------------------------------------------------
+// Tailgating analysis (composition): owns the two readers it needs and runs
+// the same pipeline on every recording.
+struct Scenario {
+    std::string label;
+    bool ready = false;
+    AxisCalibration axis;
+    int events = 0;
+    int switches = 0;
+    std::vector<SwitchWindow> windows;
+};
+
+class TailgatingAnalyzer {
+public:
+    // Analyses the traffic, simulated-tailgating and mixed recordings.
+    void run();
+    Scenario analyzeRecording(const std::string& label, const std::string& folder);
+    void printScenario(const Scenario& scenario,
+                       const TrafficSwitchReference& rule) const;
+
+private:
+    AccelerationReader accelReader;
+    GpsReader gpsReader;
+};
