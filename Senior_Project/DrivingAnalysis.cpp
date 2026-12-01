@@ -330,21 +330,15 @@ vector<AggressiveManeuver> groupExceedances(
     return maneuvers;
 }
 
-// Report readings above the reference threshold, grouped into maneuvers by time.
-void evaluateDrivingData(const string rawFile, double threshold, double maxMergeGap) {
-    MagnitudeReader reader;
-    if (!reader.read(rawFile) || reader.samples.empty())
-        return;
-    const vector<MagnitudeSample>& samples = reader.samples;
-    const int skipped = reader.skippedRows();
-
+// Prints the summary and table shared by both aggressive-driving reports.
+static void printManeuverReport(const vector<MagnitudeSample>& samples, int skipped,
+                                double threshold, double maxMergeGap,
+                                const vector<AggressiveManeuver>& maneuvers,
+                                bool showDirection) {
     int aboveThreshold = 0;
     for (const MagnitudeSample& s : samples)
         if (s.magnitude > threshold)
             ++aboveThreshold;
-
-    vector<AggressiveManeuver> maneuvers =
-        groupExceedances(samples, threshold, maxMergeGap);
 
     int singleReadings = 0;
     for (const AggressiveManeuver& m : maneuvers)
@@ -375,7 +369,8 @@ void evaluateDrivingData(const string rawFile, double threshold, double maxMerge
     const double lastTime = samples.back().time;
     bool anyEdge = false;
 
-    cout << "\n  #   Start (s)    End (s)  Duration (s)  Readings  Peak (m/s^2)\n";
+    cout << "\n  #   Start (s)    End (s)  Duration (s)  Readings  Peak (m/s^2)"
+         << (showDirection ? "  Forward  Type" : "") << "\n";
     for (size_t i = 0; i < maneuvers.size(); ++i) {
         const AggressiveManeuver& m = maneuvers[i];
         bool nearEdge = m.startTime - firstTime < edgeSeconds ||
@@ -387,14 +382,91 @@ void evaluateDrivingData(const string rawFile, double threshold, double maxMerge
              << setw(11) << m.endTime
              << setw(14) << (m.endTime - m.startTime)
              << setw(10) << m.readings
-             << setw(14) << m.peakMagnitude
-             << (nearEdge ? "  *" : "") << "\n";
+             << setw(14) << m.peakMagnitude;
+        if (showDirection)
+            cout << setw(9) << m.peakLongitudinal << "  " << maneuverDirection(m);
+        cout << (nearEdge ? "  *" : "") << "\n";
     }
     cout.unsetf(ios::floatfield);
     cout << setprecision(6);
     if (anyEdge)
         cout << "  * within " << edgeSeconds
              << " s of the recording start/end; may be phone handling.\n";
+}
+
+
+// Report readings above the reference threshold, grouped into maneuvers by time.
+void evaluateDrivingData(const string rawFile, double threshold, double maxMergeGap) {
+    MagnitudeReader reader;
+    if (!reader.read(rawFile) || reader.samples.empty())
+        return;
+    vector<AggressiveManeuver> maneuvers =
+        groupExceedances(reader.samples, threshold, maxMergeGap);
+    printManeuverReport(reader.samples, reader.skippedRows(), threshold,
+                        maxMergeGap, maneuvers, false);
+}
+
+// Stores the signed forward acceleration at each maneuver's peak reading,
+// using the GPS-calibrated axis (+ = speeding up, - = slowing down).
+void labelManeuvers(vector<AggressiveManeuver>& maneuvers,
+                    const vector<AccelXYZ>& accel,
+                    const AxisCalibration& axis) {
+    if (axis.selectedAxis < 0 || accel.empty())
+        return;
+    for (AggressiveManeuver& m : maneuvers) {
+        // accel is sorted by time, so binary search finds the peak reading.
+        auto peak = lower_bound(accel.begin(), accel.end(), m.peakTime,
+            [](const AccelXYZ& sample, double time) { return sample.time < time; });
+        if (peak == accel.end())
+            continue;
+        double value = axis.selectedAxis == 0 ? peak->x
+                     : axis.selectedAxis == 1 ? peak->y : peak->z;
+        m.peakLongitudinal = axis.sign * value;
+    }
+}
+
+// BRAKING / ACCELERATION if at least minForwardShare of the peak acceleration
+// is along the driving direction; otherwise OTHER (bump, turn or phone movement).
+const char* maneuverDirection(const AggressiveManeuver& m, double minForwardShare) {
+    if (m.peakMagnitude <= 0.0 ||
+        fabs(m.peakLongitudinal) < minForwardShare * m.peakMagnitude)
+        return "OTHER";
+    return m.peakLongitudinal < 0.0 ? "BRAKING" : "ACCELERATION";
+}
+
+// Aggressive-maneuver check for a recording that also has GPS, so each
+// maneuver can be labelled as braking or acceleration.
+void evaluateGpsRecording(const string& label, const string& folder,
+                          double threshold, double maxMergeGap) {
+    cout << "\n--- " << label << " ---\n";
+    AccelerationReader accelReader;
+    GpsReader gpsReader;
+    if (!accelReader.read("recordings/" + folder + "/Linear Accelerometer.csv") ||
+        !gpsReader.read("recordings/" + folder + "/Location.csv") ||
+        accelReader.samples.empty())
+        return;
+    const vector<AccelXYZ>& accel = accelReader.samples;
+
+    AxisCalibration axis = calibrateLongitudinalAxis(accel, gpsReader.readings);
+    if (axis.selectedAxis < 0) {
+        cout << "Forward axis: INCONCLUSIVE, maneuvers cannot be labelled.\n";
+    } else {
+        const char* axisNames[] = { "X", "Y", "Z" };
+        cout << "Forward axis: " << (axis.sign > 0 ? "+" : "-")
+             << axisNames[axis.selectedAxis] << "\n";
+    }
+
+    // Total acceleration magnitude, as in the Kaggle threshold.
+    vector<MagnitudeSample> samples;
+    samples.reserve(accel.size());
+    for (const AccelXYZ& a : accel)
+        samples.push_back({ a.time, sqrt(a.x * a.x + a.y * a.y + a.z * a.z) });
+
+    vector<AggressiveManeuver> maneuvers =
+        groupExceedances(samples, threshold, maxMergeGap);
+    labelManeuvers(maneuvers, accel, axis);
+    printManeuverReport(samples, accelReader.skippedRows(), threshold,
+                        maxMergeGap, maneuvers, axis.selectedAxis >= 0);
 }
 
 // Compare GPS speed changes with mean acceleration in matching time intervals.

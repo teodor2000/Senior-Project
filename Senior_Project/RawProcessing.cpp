@@ -11,6 +11,13 @@ int main() {
     evaluateDrivingData("raw_data2.csv", standard);
     cout << "\n=== ACCELERATION-ONLY TRAFFIC RECORDING ===\n";
     evaluateDrivingData("recordings/traffic_accel_only/Raw Data.csv", standard);
+
+    // Recordings with GPS: each maneuver is labelled braking or acceleration.
+    cout << "\n=== AGGRESSIVE MANEUVERS IN GPS RECORDINGS ===\n";
+    evaluateGpsRecording("Original traffic reference", "traffic", standard);
+    evaluateGpsRecording("Additional traffic reference", "traffic_extra", standard);
+    evaluateGpsRecording("Simulated tailgating reference", "highway", standard);
+    evaluateGpsRecording("Mixed, unannotated recording", "mixed", standard);
     inspectAccelerationAxes("raw_data2.csv");
 
     // The same analysis pipeline is applied to both references and the mixed trip.

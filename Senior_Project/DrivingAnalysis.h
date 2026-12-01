@@ -53,12 +53,20 @@ struct AggressiveManeuver {
     double peakTime = 0.0;
     double peakMagnitude = 0.0;
     int readings = 0;         // number of above-threshold readings grouped here
+    double peakLongitudinal = 0.0;  // forward acceleration at the peak (+ speeding up, - braking)
 };
 
 // Baseline calculations and real-recording analysis.
 double SafeThreshold(const std::string testFile);
 void evaluateDrivingData(const std::string rawFile, double threshold,
                          double maxMergeGap = 1.0);
+void evaluateGpsRecording(const std::string& label, const std::string& folder,
+                          double threshold, double maxMergeGap = 1.0);
+const char* maneuverDirection(const AggressiveManeuver& maneuver,
+                              double minForwardShare = 0.5);
+void labelManeuvers(std::vector<AggressiveManeuver>& maneuvers,
+                    const std::vector<AccelXYZ>& accel,
+                    const AxisCalibration& axis);
 std::vector<AggressiveManeuver> groupExceedances(
     const std::vector<MagnitudeSample>& samples,
     double threshold,

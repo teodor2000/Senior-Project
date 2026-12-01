@@ -366,6 +366,52 @@ bool runReaderTests() {
     return passed == 3;
 }
 
+bool runManeuverDirectionTests() {
+    int passed = 0;
+    auto check = [&](bool condition, const char* title) {
+        cout << (condition ? "PASS: " : "FAIL: ") << title << "\n";
+        if (condition) ++passed;
+    };
+
+    // Forward axis is -X (phone mounted backwards), as in the highway recording.
+    AxisCalibration axis;
+    axis.selectedAxis = 0;
+    axis.sign = -1;
+
+    vector<AccelXYZ> accel = {
+        {1.0, 8.0, 1.0, 0.0},    // +X = backwards: hard braking
+        {2.0, -8.0, 1.0, 0.0},   // -X = forwards: hard acceleration
+        {3.0, 1.0, 0.0, 8.0},    // mostly vertical: a bump
+    };
+    vector<AggressiveManeuver> maneuvers(3);
+    for (int i = 0; i < 3; ++i) {
+        maneuvers[i].peakTime = accel[i].time;
+        maneuvers[i].peakMagnitude = sqrt(accel[i].x * accel[i].x +
+                                          accel[i].y * accel[i].y +
+                                          accel[i].z * accel[i].z);
+    }
+    labelManeuvers(maneuvers, accel, axis);
+
+    check(string(maneuverDirection(maneuvers[0])) == "BRAKING" &&
+          fabs(maneuvers[0].peakLongitudinal + 8.0) < 1e-9,
+          "Backward peak on the calibrated axis = BRAKING");
+    check(string(maneuverDirection(maneuvers[1])) == "ACCELERATION",
+          "Forward peak on the calibrated axis = ACCELERATION");
+    check(string(maneuverDirection(maneuvers[2])) == "OTHER",
+          "Peak mostly off the driving axis = OTHER");
+
+    AxisCalibration inconclusive;  // selectedAxis = -1
+    vector<AggressiveManeuver> unlabeled(1);
+    unlabeled[0].peakTime = 1.0;
+    unlabeled[0].peakMagnitude = 8.0;
+    labelManeuvers(unlabeled, accel, inconclusive);
+    check(string(maneuverDirection(unlabeled[0])) == "OTHER",
+          "Without a calibrated axis nothing is labelled braking/acceleration");
+
+    cout << "Maneuver direction tests: " << passed << "/4 passed\n";
+    return passed == 4;
+}
+
 int main() {
     cout << "=== CSV READER TESTS ===\n";
     bool readersPassed = runReaderTests();
@@ -385,9 +431,12 @@ int main() {
     cout << "\n=== AGGRESSIVE MANEUVER GROUPING TESTS ===\n";
     bool groupingPassed = runManeuverGroupingTests();
 
+    cout << "\n=== MANEUVER DIRECTION TESTS ===\n";
+    bool directionPassed = runManeuverDirectionTests();
+
     if (readersPassed && motionPassed && calibrationPassed && switchPassed &&
-        windowPassed && groupingPassed) {
-        cout << "\nAll 30 unit tests passed.\n";
+        windowPassed && groupingPassed && directionPassed) {
+        cout << "\nAll 34 unit tests passed.\n";
         return 0;
     }
 
