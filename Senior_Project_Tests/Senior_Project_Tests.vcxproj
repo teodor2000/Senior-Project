@@ -144,7 +144,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\Senior_Project\DrivingAnalysis.cpp" />
-    <ClCompile Include="Senior_Project_Tests.cpp" />
+    <ClCompile Include="Tests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\Senior_Project\DrivingAnalysis.h" />

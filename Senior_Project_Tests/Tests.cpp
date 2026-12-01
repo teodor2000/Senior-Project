@@ -1,0 +1,273 @@
+#include "DrivingAnalysis.h"
+#include <cmath>
+#include <iostream>
+
+using namespace std;
+
+// Synthetic unit tests: run separately from the production driving analysis.
+
+bool runDetectorTests() {
+    const double threshold = 1.5;
+    const double minDuration = 0.3;
+
+    int passed = 0;
+    int total = 0;
+
+    auto check = [&](bool condition, const char* label) {
+        total++;
+
+        if (condition)
+            passed++;
+
+        cout << (condition ? "PASS: " : "FAIL: ")
+            << label << "\n";
+        };
+
+    // Test 1: Almost no acceleration.
+    vector<MotionSample> stationary = {
+        {0.0, 0.0},
+        {0.5, 0.2},
+        {1.0, -0.1}
+    };
+
+    check(
+        detectMotionEvents(stationary, threshold, minDuration).empty(),
+        "No movement = no events"
+    );
+
+    // Test 2: A very short acceleration spike.
+    vector<MotionSample> spike = {
+        {0.0, 0.0},
+        {0.1, 2.0},
+        {0.2, 0.0}
+    };
+
+    check(
+        detectMotionEvents(spike, threshold, minDuration).empty(),
+        "Short acceleration spike ignored"
+    );
+
+    // Tests 3 and 4: Two acceleration-braking cycles.
+    vector<MotionSample> sequence = {
+        {0.0, 0.0},
+        {0.2, 2.0},
+        {0.6, 2.0},
+        {0.8, 0.0},
+
+        {1.0, -2.0},
+        {1.4, -2.0},
+        {1.6, 0.0},
+
+        {2.0, 2.3},
+        {2.4, 2.3},
+        {2.6, 0.0},
+
+        {3.0, -2.3},
+        {3.4, -2.3},
+        {3.6, 0.0}
+    };
+
+    auto events = detectMotionEvents(
+        sequence, threshold, minDuration
+    );
+
+    check(
+        events.size() == 4,
+        "Four events detected"
+    );
+
+    check(
+        countAccelBrakePairs(events, 10.0) == 2,
+        "Two acceleration-braking pairs"
+    );
+
+    // Test 5: Braking without prior acceleration.
+    vector<MotionSample> braking = {
+        {0.0, -2.0},
+        {0.4, -2.0},
+        {0.6, 0.0}
+    };
+
+    auto brakingEvents = detectMotionEvents(
+        braking, threshold, minDuration
+    );
+
+    check(
+        brakingEvents.size() == 1 &&
+        countAccelBrakePairs(brakingEvents, 10.0) == 0,
+        "Braking alone is not a pair"
+    );
+
+    cout << passed << "/" << total
+        << " tests passed\n";
+
+    return passed == total;
+}
+
+bool runAxisCalibrationTests() {
+    vector<GpsSpeedReading> gps = { {0.0, 60.0} };
+    vector<AccelXYZ> accel;
+    double speedMs = 60.0 / 3.6;
+
+    for (int second = 1; second <= 50; ++second) {
+        double knownAcceleration = ((second % 7) - 3) * 0.22;
+        speedMs += knownAcceleration;
+        gps.push_back({ static_cast<double>(second), speedMs * 3.6 });
+        for (int j = 1; j <= 10; ++j) {
+            double t = second - 1 + j * 0.1;
+            accel.push_back({ t,
+                -knownAcceleration + 0.02 * sin(second), // X points backward.
+                0.5 * sin(second * 2.0),
+                0.2 * knownAcceleration + 0.3 * cos(second) });
+        }
+    }
+
+    AxisCalibration known = calibrateLongitudinalAxis(accel, gps);
+    bool directionPass = known.selectedAxis == 0 && known.sign == -1;
+    cout << (directionPass ? "PASS" : "FAIL")
+         << ": Known negative X-axis calibration\n";
+
+    vector<GpsSpeedReading> insufficient = { {0.0, 50.0}, {1.0, 52.0} };
+    AxisCalibration missing = calibrateLongitudinalAxis(accel, insufficient);
+    bool insufficientPass = missing.selectedAxis == -1;
+    cout << (insufficientPass ? "PASS" : "FAIL")
+         << ": Insufficient GPS data gives no calibration\n";
+
+    return directionPass && insufficientPass;
+}
+
+bool runCalibratedSwitchTests() {
+    AxisCalibration reversed;
+    reversed.selectedAxis = 0;
+    reversed.sign = -1;
+    vector<AccelXYZ> simulated;
+    // Two deceleration -> acceleration transitions; X is reversed.
+    for (int i = 0; i <= 300; ++i) {
+        double t = i * 0.02;
+        double longitudinal = 0.0;
+        if ((t >= 0.5 && t <= 1.2) || (t >= 3.2 && t <= 3.9))
+            longitudinal = -1.0;
+        if ((t >= 1.7 && t <= 2.4) || (t >= 4.4 && t <= 5.1))
+            longitudinal = 1.0;
+        simulated.push_back({ t, -longitudinal, 0.0, 0.0 });
+    }
+    auto samples = smoothLongitudinalAcceleration(simulated, reversed);
+    auto events = detectContinuousEvents(samples);
+    bool twoSwitches = countRapidBrakeAccelSwitches(events) == 2;
+    cout << (twoSwitches ? "PASS" : "FAIL")
+         << ": Two rapid brake-to-accelerate switches with reversed X\n";
+
+    bool signedEvents = events.size() == 4 &&
+        events[0].type == MotionType::Braking &&
+        events[1].type == MotionType::Accelerating;
+    cout << (signedEvents ? "PASS" : "FAIL")
+         << ": Signed and smoothed events preserve correct order\n";
+
+    vector<MotionEvent> single = { {MotionType::Accelerating, 0.0, 1.0} };
+    bool isolated = countRapidBrakeAccelSwitches(single) == 0;
+    cout << (isolated ? "PASS" : "FAIL")
+         << ": An isolated acceleration does not count as switching\n";
+
+    vector<MotionEvent> separated = {
+        {MotionType::Braking, 0.0, 0.5},
+        {MotionType::Accelerating, 4.0, 4.6}
+    };
+    bool longGap = countRapidBrakeAccelSwitches(separated) == 0;
+    cout << (longGap ? "PASS" : "FAIL")
+         << ": Events more than two seconds apart are not rapid\n";
+
+    return twoSwitches && signedEvents && isolated && longGap;
+}
+
+bool runWindowWarningTests() {
+    int passed = 0;
+    auto check = [&](bool condition, const char* title) {
+        cout << (condition ? "PASS: " : "FAIL: ") << title << "\n";
+        if (condition) ++passed;
+    };
+
+    vector<MotionEvent> events = {
+        {MotionType::Braking, 2.0, 3.0},
+        {MotionType::Accelerating, 3.5, 4.5},
+        {MotionType::Braking, 10.0, 11.0},
+        {MotionType::Accelerating, 12.0, 13.0},
+        {MotionType::Braking, 31.0, 32.0},
+        {MotionType::Accelerating, 32.5, 33.5}
+    };
+    vector<GpsSpeedReading> highway;
+    vector<GpsSpeedReading> congestion;
+    for (int s = 0; s <= 90; ++s) {
+        highway.push_back({static_cast<double>(s), 75.0});
+        congestion.push_back({static_cast<double>(s), 20.0});
+    }
+    auto windows = buildSwitchWindows(events, highway);
+    check(windows.size() == 3 && windows[0].rapidSwitches == 2 &&
+          windows[1].rapidSwitches == 1 && windows[2].rapidSwitches == 0,
+          "Switches assigned to the correct 30-second windows");
+    check(windows[0].sufficientGps && windows[0].sustainedHighSpeed,
+          "Sustained highway speed recognized");
+    auto lowSpeed = buildSwitchWindows(events, congestion);
+    check(!lowSpeed[0].sustainedHighSpeed && lowSpeed[0].rapidSwitches == 2,
+          "Traffic switches measured but speed gate blocks warning");
+
+    vector<GpsSpeedReading> sparse = {{0, 80}, {1, 80}, {29, 80}, {90, 80}};
+    auto gaps = buildSwitchWindows(events, sparse);
+    check(!gaps.empty() && !gaps[0].sufficientGps &&
+          !gaps[0].sustainedHighSpeed,
+          "Sparse GPS measurements cannot establish high-speed context");
+
+    SwitchWindow negativeA;
+    negativeA.rapidSwitches = 1;
+    SwitchWindow negativeB;
+    negativeB.rapidSwitches = 3;
+    SwitchWindow positive;
+    positive.rapidSwitches = 4;
+    positive.sustainedHighSpeed = true;
+    vector<SwitchWindow> trafficA = {negativeA};
+    vector<SwitchWindow> trafficB = {negativeB};
+    vector<SwitchWindow> simulated = {positive, positive};
+    auto reference = deriveTrafficSwitchReference(trafficA, trafficB, simulated);
+    check(reference.usable && reference.trafficMaximum == 3 &&
+          reference.requiredSwitches == 4,
+          "Reference threshold exceeds BOTH traffic records");
+    check(reference.distinguishable && reference.supportingPositiveWindows == 2 &&
+          isPossibleTailgatingWindow(positive, reference),
+          "Repeated positive windows support a provisional warning");
+    check(!isPossibleTailgatingWindow(negativeB, reference) &&
+          !isPossibleTailgatingWindow(lowSpeed[0], reference),
+          "Traffic and isolated lower-speed patterns do not trigger warnings");
+
+    auto tooSimilar = deriveTrafficSwitchReference(
+        trafficA, {positive}, simulated);
+    check(!tooSimilar.distinguishable &&
+          !isPossibleTailgatingWindow(positive, tooSimilar),
+          "Indistinguishable references suppress warnings");
+    auto missing = deriveTrafficSwitchReference({}, trafficB, simulated);
+    check(!missing.usable && !isPossibleTailgatingWindow(positive, missing),
+          "Missing traffic reference suppresses warnings");
+
+    cout << "30-second window tests: " << passed << "/9 passed\n";
+    return passed == 9;
+}
+
+int main() {
+    cout << "=== MOTION EVENT TESTS ===\n";
+    bool motionPassed = runDetectorTests();
+
+    cout << "\n=== AXIS CALIBRATION TESTS ===\n";
+    bool calibrationPassed = runAxisCalibrationTests();
+
+    cout << "\n=== RAPID SWITCH TESTS ===\n";
+    bool switchPassed = runCalibratedSwitchTests();
+
+    cout << "\n=== GPS + TRAFFIC WINDOW TESTS ===\n";
+    bool windowPassed = runWindowWarningTests();
+
+    if (motionPassed && calibrationPassed && switchPassed && windowPassed) {
+        cout << "\nAll 20 synthetic unit tests passed.\n";
+        return 0;
+    }
+
+    cerr << "\nOne or more unit tests FAILED.\n";
+    return 1;
+}

@@ -351,3 +351,20 @@ g++ -std=c++17 Tests.cpp DrivingAnalysis.cpp -o DrivingTests
 1. Build both Visual Studio projects, run real CSV files, and confirm 20/20 unit tests.
 2. Obtain or annotate the actual timing of the simulated behaviour in the mixed recording. Evaluate missed and false warnings and document limitations.
 3. Validate with separately collected, safely obtained trips before claiming detection performance; then finish README, final report, and presentation.
+
+### November 30, 2026 — Acceleration Visualization Improvements
+### Implementation
+- Added a standalone Visualization.py replacement for exploratory Matplotlib charts; production C++ algorithms are unchanged.
+- Supports both raw_data2.csv/`Raw Data.csv` columns (Linear Acceleration x/y/z) and the new phyphox Linear Accelerometer.csv columns (X/Y/Z), as well as optional matching GPS velocity.
+- Added full-trip acceleration and magnitude overviews, retaining per-block minimum and maximum samples so plotting downsampling does not hide sharp spikes.
+- Added a second, focused overview with explicitly marked vertical clipping and automatically selected 16-second close-ups that use local axis limits so peaks are legible.
+- Added optional GPS speed plots, a separate Kaggle X-axis reference plot, and export of peak times/values to CSV. The optional numerical magnitude guide is not a driving-behaviour decision threshold.
+- Excluded the first and last eight seconds from the automatic close-up selection by default to reduce possible phone-handling artifacts; these samples remain in the full overview.
+### Verification
+- python -m py_compile Visualization.py: passed.
+- Tested on the simulated-tailgating CSV with matching GPS, the 13-minute additional traffic recording with GPS, and the long acceleration-only CSV; PNG figures and peak-summary CSV files were generated successfully.
+- Visual Studio / Windows Python environment verification: pending local run.
+### Limitations
+- Peak selection is based on 3D acceleration magnitude and is for visualization only. It is separate from the C++ brake/acceleration switching and POSSIBLE_TAILGATING_PATTERN classification.
+- A spike near the recording start/end could reflect phone handling, not driving behaviour. The focused overview intentionally clips the tallest peaks; use the full overview and detail images for their actual amplitudes.
+- Future thesis figures should include source recording, time interval, units, and a note distinguishing magnitude outliers from possible-tailgating warnings.
