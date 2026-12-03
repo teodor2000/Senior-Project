@@ -95,7 +95,7 @@ maneuver grouping, braking/acceleration labels) and do not need the recordings.
 
 Run the C++ program first, then from the `Senior_Project` folder:
 ```
-python Visualization.py --all
+python Visualization.py --all (or just run Visualization.py in an IDE)
 ```
 For each recording this saves to `graphs/`:
 - `<name>_overview.png`: acceleration, magnitude with the Kaggle threshold and the

@@ -199,9 +199,9 @@ This recording was not collected while driving, so it does not validate the accu
 - Added two synthetic checks: an intentionally reversed X-axis, and insufficient GPS data.
 
 ### Verification
-- C++17 compilation: passed in an independent test environment (Visual Studio confirmation pending).
-- Visual Studio Debug x64 execution: [PENDING].
-- Synthetic calibration tests: 2/2 passed in an independent test environment (Visual Studio confirmation pending).
+- C++17 compilation: passed (g++ build outside Visual Studio).
+- Visual Studio Debug x64 execution: not run separately for this batch; see the final Visual Studio verification (December 2, 2026) at the end of this log.
+- Synthetic calibration tests: 2/2 passed (g++ build outside Visual Studio).
 - Observed candidate axes: traffic +Z (r=0.388); simulated tailgating -X (r=-0.534); mixed +Z (r=0.525). Preliminary calibration only.
 
 ### Limitations and next steps
@@ -225,10 +225,10 @@ The project scope now focuses on (1) Kaggle-based acceleration magnitude thresho
 
 ### Verification
 - C++17 compilation check: PASS.
-- Visual Studio Debug x64 build: [ADD RESULT].
-- Original event detector tests: [ADD ACTUAL RESULT].
-- Axis calibration tests, if implemented: [ADD ACTUAL RESULT].
-- Input-file and GPS analysis run: [ADD ACTUAL RESULT].
+- Visual Studio Debug x64 build: not run separately for this batch; see the final Visual Studio verification (December 2, 2026) at the end of this log.
+- Original event detector tests: 5/5 passed (g++ build).
+- Axis calibration tests: 2/2 passed (g++ build).
+- Input-file and GPS analysis run: see the final Visual Studio verification (December 2, 2026) at the end of this log.
 
 ### Next implementation
 Integrate calibrated signed acceleration with the rapid-switching detector, then compare those intervals with the traffic reference before generating a `POSSIBLE_TAILGATING_PATTERN` warning. Do not label the warning as confirmed tailgating.
@@ -265,13 +265,13 @@ Parameters: signed acceleration threshold +/-0.30 m/s^2; minimum event duration 
 The new traffic recording is approximately three times longer than the simulated-tailgating recording, so direct event counts must not be compared without normalizing by duration. Approximate rates are 1.66 vs 5.83 switches/minute, respectively. Differences are preliminary, and the dataset is too limited to assert sensitivity or specificity.
 
 ### Verification
-- C++17 compilation with warnings enabled: PASS (independent environment).
-- Existing synthetic motion tests: 5/5 PASS (independent environment).
-- Existing axis calibration tests: 2/2 PASS (independent environment).
-- New calibrated-switch tests: 4/4 PASS (independent environment).
+- C++17 compilation with warnings enabled: PASS (g++ build outside Visual Studio).
+- Existing synthetic motion tests: 5/5 PASS (g++ build outside Visual Studio).
+- Existing axis calibration tests: 2/2 PASS (g++ build outside Visual Studio).
+- New calibrated-switch tests: 4/4 PASS (g++ build outside Visual Studio).
 - Four real GPS-equipped acceleration CSV files loaded and analysed.
-- Original full Kaggle and raw_data2.csv files were not available in the independent environment; a small test fixture was used to exercise the baseline path. Verify the original 6.3141 m/s^2 / 248,770 readings result in Visual Studio.
-- Visual Studio Debug x64 build and run: **[PENDING USER VERIFICATION]**.
+- Original full Kaggle and raw_data2.csv files were not available in the g++ test environment at the time; a small test fixture was used to exercise the baseline path. The full 6.3141 m/s^2 / 248,770 readings result was confirmed later; see the final Visual Studio verification (December 2, 2026) at the end of this log.
+- Visual Studio Debug x64 build and run: see the final Visual Studio verification (December 2, 2026) at the end of this log.
 
 ### Limitations and next batch
 - Classification still uses one GPS-calibrated signed axis per recording. Axis changes and weak correlations need careful interpretation.
@@ -302,10 +302,10 @@ g++ -std=c++17 RawProcessing.cpp DrivingAnalysis.cpp -o DrivingApp
 g++ -std=c++17 Tests.cpp DrivingAnalysis.cpp -o DrivingTests
 ```
 
-- Independent environment: both targets compile under C++17 with `-Wall -Wextra -pedantic`.
+- g++ build outside Visual Studio: both targets compile under C++17 with `-Wall -Wextra -pedantic`.
 - `DrivingTests`: 11/11 synthetic checks passed (5 event, 2 calibration, 4 rapid-switch checks).
 - `DrivingApp`: real-recording analysis continues to run without printing unit-test results (checked with available recorded data and a small Kaggle-baseline fixture).
-- Visual Studio Debug x64 build of the newly separated projects: **pending local verification**.
+- Visual Studio Debug x64 build of the newly separated projects: see the final Visual Studio verification (December 2, 2026) at the end of this log.
 
 ### Current limitations and next step
 - Unit tests are synthetic and should not be represented as accuracy metrics for real driving.
@@ -336,8 +336,8 @@ g++ -std=c++17 Tests.cpp DrivingAnalysis.cpp -o DrivingTests
 | Mixed, unannotated recording | 2 | 2 | 0 |
 
 - Traffic reference maximum was 3 switches / 30 s; provisional threshold was therefore 4. Four high-speed windows in the simulated-tailgating recording met the warning criteria: **90–120 s**, **150–180 s**, **210–240 s**, and **240–270 s**.
-- The original `test_motion_data.csv` and `raw_data2.csv` were not available in the independent environment. A two-row baseline fixture was used to check executable flow; the full 6.3141 m/s² baseline and 248,770 records must be verified in Visual Studio.
-- Visual Studio Debug x64 verification of this new batch: **PENDING LOCAL TEST**.
+- The original `test_motion_data.csv` and `raw_data2.csv` were not available in the g++ test environment at the time. A two-row baseline fixture was used to check executable flow; the full 6.3141 m/s² baseline and 248,770 records were confirmed later; see the final Visual Studio verification (December 2, 2026) at the end of this log.
+- Visual Studio Debug x64 verification of this batch: see the final Visual Studio verification (December 2, 2026) at the end of this log.
 
 ### Interpretation and limitations
 - A `POSSIBLE_TAILGATING_PATTERN` label indicates rapid deceleration–acceleration switches **while moving at sustained higher speed**, not proof of close following. No distance to the preceding vehicle or actual brake-pedal signal is available.
@@ -363,8 +363,30 @@ g++ -std=c++17 Tests.cpp DrivingAnalysis.cpp -o DrivingTests
 ### Verification
 - python -m py_compile Visualization.py: passed.
 - Tested on the simulated-tailgating CSV with matching GPS, the 13-minute additional traffic recording with GPS, and the long acceleration-only CSV; PNG figures and peak-summary CSV files were generated successfully.
-- Visual Studio / Windows Python environment verification: pending local run.
+- Windows Python (PyCharm) verification: see the final Visual Studio verification (December 2, 2026) at the end of this log.
 ### Limitations
 - Peak selection is based on 3D acceleration magnitude and is for visualization only. It is separate from the C++ brake/acceleration switching and POSSIBLE_TAILGATING_PATTERN classification.
 - A spike near the recording start/end could reflect phone handling, not driving behaviour. The focused overview intentionally clips the tallest peaks; use the full overview and detail images for their actual amplitudes.
 - Future thesis figures should include source recording, time interval, units, and a note distinguishing magnitude outliers from possible-tailgating warnings.
+
+## December 2, 2026 — Final Verification in Visual Studio
+
+Final check of the merged `main` branch on my own computer, after the maneuver grouping, CsvReader classes, braking/acceleration labels and plotting changes.
+
+### Environment
+- Computer: 13th Gen Intel Core i9-13900H, 16 GB RAM, Windows 11 Home
+- Visual Studio 2026 (toolset v145), Debug x64 and Release x64; PyCharm with pandas, NumPy and Matplotlib.
+
+### Results
+- Both projects (`Senior_Project` and `Senior_Project_Tests`) build without errors.
+- Unit tests: all 34 passed (3 reader, 5 motion event, 2 calibration, 4 rapid switch, 9 window/warning, 7 grouping, 4 direction).
+- Kaggle reference threshold: 6.3141 m/s^2.
+- `raw_data2.csv`: 248,770 rows, 0 skipped, 91 readings above the threshold, grouped into 34 maneuvers (17 single readings).
+- Acceleration-only traffic recording: 142,490 rows, 45 readings above the threshold, 2 maneuvers.
+- Traffic maximum 3 switches per 30 s, so the required count is 4. Warnings only in the simulated-tailgating drive: 90–120 s, 150–180 s, 210–240 s and 240–270 s. No warnings in the two traffic drives or the mixed drive.
+- 14 CSV files written to `results/`; the plotting script produced 16 images in `graphs/` that match the console output.
+- Full analysis run time (whole program, measured with PowerShell `Measure-Command`, console output suppressed): about 1.0 s for the Release x64 build and about 19.5 s for the Debug x64 build. The Debug build is much slower because of Visual Studio's debug checks on every container access.
+
+### Notes
+- Earlier entries marked "g++ build outside Visual Studio" were compiled and tested outside Visual Studio when they were written; this run confirms the final version in Visual Studio.
+
